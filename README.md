@@ -1,0 +1,166 @@
+# motion-judge
+
+Reads every frame of a screen recording and says where an animation or a drag is janky, and when. It is plain code, with
+no AI model: the same video gives the same answer every time.
+
+If you also give it the finger's path, it says whether the screen did what the finger asked.
+
+It works on a recording from anything: iOS, Android, web or desktop. It judges **vertical** movement only (see
+[Limits](#limits)).
+
+![Ten pictures of one upward drag, with an orange ring where the finger was. In the ninth the panels have sprung back down.](examples/finger.png)
+
+One drag, with a ring where the finger was. The finger goes up and the panels follow it. At 4133 ms, with the finger
+still down, they spring back. The tool said:
+
+```
+FINDINGS up.mp4: 229 frames, 104 moving, 2 finding(s)
+     6000 ms  unmoved   the finger went -26 pt in 300 ms and nothing moved
+     6450 ms  wrong-way the finger went -26 pt, the screen +406 pt
+```
+
+(The picture is cropped. It counts from the start of the drag, the text from the start of the video.)
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/). It fetches Python, OpenCV and NumPy the first time.
+
+```sh
+git clone https://github.com/andcross-studio/motion-judge
+cd motion-judge
+uv run examples/make_clips.py                              # draws two short clips, each with a planted fault
+uv run motion_judge.py flash.mp4
+uv run motion_judge.py drag.mp4 --touch drag.touch.json
+```
+
+Then give it your own recording. You can name several videos at once, but only one with `--touch`.
+
+Beside each video it writes:
+
+- `VIDEO.motion.json`: the findings
+- `VIDEO.motion.png`: the frames around up to eight findings, when there are any from the first table below
+- `VIDEO.finger.png`: the drag in ten pictures, with `--touch`
+
+This is the lower half of `flash.mp4.motion.png`. The bottom bar goes blank for three frames:
+
+![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
+
+## What it finds
+
+From the video alone:
+
+| Finding | Means |
+|---|---|
+| `flash` | something standing still changed and changed back within 130 ms |
+| `jump` | a pane moved far more in one frame than in the frames around it |
+| `backtrack` | it moved against its own direction for a frame or two |
+| `pop` | a large part was replaced in one frame in the middle of a movement |
+| `freeze` | it stood still for 80 ms or more in the middle of a movement |
+
+With `--touch`:
+
+| Finding | Means |
+|---|---|
+| `wrong-way` | the finger went one way, the screen the other |
+| `unmoved` | the finger dragged 24 pt or more in 300 ms and nothing moved |
+| `ignored` | a tap changed nothing in 700 ms |
+| `late` | the screen follows more than 120 ms behind the finger (needs `exact`, below) |
+
+## The touch file
+
+Any tool that knows where the finger or pointer was can write one:
+
+```json
+{
+  "width": 402,
+  "began_ms": 1200,
+  "samples": [
+    {"ms": 0,   "x": 200, "y": 600},
+    {"ms": 450, "x": 200, "y": 450},
+    {"ms": 900, "x": 200, "y": 300}
+  ]
+}
+```
+
+- `samples`: where the finger was, in order. `ms` counts from the start of the drag. Positions between samples are filled
+  in along a straight line. One sample alone is a tap.
+- `width`: the screen's width in the units of `x` and `y`: points on iOS, dp on Android, CSS pixels on the web. Pixels
+  work too if all three are in pixels. The default is 375.
+- `began_ms`: when the drag began, counted from the start of the video. For a drag it may be up to 1.5 s off, because the
+  tool lines up the two clocks itself. For a tap it has to be close.
+- `exact`: set it to `true` only if `began_ms` is exact. Then the tool also reports `late`.
+
+Use one file for one drag.
+
+## Recording a drag
+
+On a phone, use its own screen recorder. On a desktop or for a web page, use any screen recorder, cropped to the window.
+None of them records the finger's path, so either run without `--touch` or have your test script write the touch file.
+
+[record_drag.py](record_drag.py) is an example for iOS simulators. It uses
+[agent-device](https://github.com/callstack/agent-device) to make one drag, record it and write the touch file. Open your
+app with agent-device first, then run this in the folder where you want the video:
+
+```sh
+# from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; WIDTH is the screen's width in points
+WIDTH=402 python3 record_drag.py agent-device drag.mp4 200 600 300:900:300
+uv run motion_judge.py drag.mp4 --touch drag.touch.json
+```
+
+## In a script
+
+`--json` prints one JSON document instead of the lines:
+
+```sh
+uv run motion_judge.py flash.mp4 --json
+```
+
+```json
+{"schema": "motion-judge/1", "videos": [{"video": "flash.mp4", "result": "findings", "frames": 77, "events": [{"ms": 733, "kind": "flash", "text": "50 ms"}]}]}
+```
+
+(Shortened: there are more fields.) `result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
+in `finger`.
+
+| Exit code | Means |
+|---|---|
+| 0 | clean |
+| 1 | findings |
+| 2 | a video or touch file could not be read, or the call was wrong |
+
+## How it works
+
+Each frame is made grey and shrunk to 375 pt wide, and frames that repeat the one before are dropped. Each frame is cut
+into bands 24 pt high. For each band the tool looks for the vertical shift that best explains it from the frame before,
+and measures what no shift explains. The findings are rules over those tracks: a `jump`, for example, is one frame's shift
+far larger than its neighbours', in at least four bands at once. With `--touch`, it finds the time shift at which the
+finger and the screen agree best, then compares them 300 ms at a time.
+
+`uv run motion_judge.py --selftest` plants each fault except `late` in a drawn page and checks that it is found, and that
+a smooth scroll is not flagged.
+
+## Limits
+
+- **A finding is a lead, not a gate.** Look at the pictures before you act on one. The only count so far is small: 8
+  findings in 148 s of ordinary use on a phone. Two were real, two were false (a sheet sliding past) and four are
+  undecided (short pauses in a scroll, one pop). So between a quarter and three quarters were false alarms.
+- **No finding is not proof.** A busy simulator records few frames, so check the frame count it prints. A panel squashed
+  to a sliver moves smoothly and passes, so look at `VIDEO.finger.png` too.
+- **A simulator's timing is not a phone's.** Believe `freeze` and dropped frames only on a real device.
+- **Vertical movement only.** In our check, a planted jump in a sideways scroll was missed. `--touch` compares only the
+  finger's `y`.
+- **Made for phone-shaped recordings.** Every video is shrunk to 375 wide, so a wide desktop window loses detail. In our
+  check, a planted jump in a 1280 × 720 page of small text was missed. Crop to the part that moves.
+- It looks at brightness only, not colour, and ignores the top 44 pt (a phone's clock).
+- Its numbers come from phone recordings of one app and from drawn pages. We have not measured it on Android, web or
+  desktop recordings.
+
+## See also
+
+[jankscan](https://github.com/stas4000/jankscan) looks for repeated and skipped frames in rendered videos. It needs only
+Python and ffmpeg, and has a published benchmark, so use it to check a video you are about to post. motion-judge is for recordings of
+an app's screen: it tracks which part moved and which way, and can compare that with the finger.
+
+## Licence
+
+[CC0-1.0](LICENSE). Use it for anything, with or without credit.

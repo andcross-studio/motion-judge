@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+*.mp4
+*.mov
+*.webm
+*.touch.json
+*.motion.json
+*.motion.png
+*.finger.png
