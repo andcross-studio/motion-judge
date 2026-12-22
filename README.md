@@ -10,8 +10,8 @@ It works on a recording from anything: iOS, Android, web or desktop. It judges *
 
 ![Ten pictures of one upward drag, with an orange ring where the finger was. In the ninth the panels have sprung back down.](examples/finger.png)
 
-One drag, with a ring where the finger was. The finger goes up and the panels follow it. At 4133 ms, with the finger
-still down, they spring back. The tool said:
+A real bug it found. The finger drags a panel up to the top and the panels follow it. At the end, as the finger lets go,
+they all spring back. The tool said:
 
 ```
 FINDINGS up.mp4: 229 frames, 104 moving, 2 finding(s)
@@ -19,7 +19,8 @@ FINDINGS up.mp4: 229 frames, 104 moving, 2 finding(s)
      6450 ms  wrong-way the finger went -26 pt, the screen +406 pt
 ```
 
-(The picture is cropped. It counts from the start of the drag, the text from the start of the video.)
+(The picture is cropped. It counts from the start of the drag, the text from the start of the video. The tool lines up the
+finger with the video by estimate, so the ring can be a few frames off: here it is still drawn just after the finger let go.)
 
 ## Quick start
 
