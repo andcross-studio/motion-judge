@@ -152,7 +152,7 @@ Whole runs, from the video file to the written pictures, on 2 cores of an AMD Ry
 | Recording | Python and OpenCV version | This program | ffmpeg decoding alone |
 |---|---|---|---|
 | 6.5 s, 660 × 1434, a panel dragged by a finger | 13.8 s | 0.36 s | 0.17 s |
-| 87 s, 660 × 1434, mostly standing still | 50 s | 16 s | 11 s |
+| 87 s, 1124 × 2436, mostly standing still | 50 s | 16 s | 11 s |
 
 The first row is the best of five runs, the second a single run on a busier machine. Most of the time left is ffmpeg's: when much
 moves, the old version spent nearly all of its time looking for shifts, which is now the small part.
