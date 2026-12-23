@@ -7,7 +7,7 @@ export BLOOD_THREADS=1      # the waiting threads must not depend on it
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out-* out4 out5 out6 off r w l n s q p a b b1 said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out-* out4 out5 out6 off r w l n s q p a b b1 b2 said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2> played.first; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
@@ -45,9 +45,10 @@ check "the summary says who never came" "grep -q '^never: 0 pictures judged, non
 check "the summary says who is off" "grep -q '^switched: .*switched OFF 2 time.*it is OFF since' said"
 check "no picture is written" "[ -z \"\$(find out -type f ! -name '*.tsv')\" ]"
 # A fault that falls into a gap can't be found. Then the gap must be in the log, and the check above must notice when it isn't.
-"$J" --watch blind="$T/b1" --out out5 --seconds 6 --min-free 0 > said5 & watcher=$!
-"$J" --play clips/flash.mp4 "$T/b1" 44 2> played.blind; wait $watcher
-check "a fault in a gap is not found, and the gap explains it" "! grep -q flash out5/findings.tsv 2>/dev/null; seen blind flash played.blind out5"
+"$J" --watch blind="$T/b1" early="$T/b2" --out out5 --seconds 7 --min-free 0 > said5 & watcher=$!
+"$J" --play clips/flash.mp4 "$T/b2" 10 2> played.early & "$J" --play clips/flash.mp4 "$T/b1" 44 2> played.blind; wait $!; wait $watcher
+check "a fault after a gap is found" "seen early flash played.early out5 && awk -F'\t' '\$3 == \"early\" && \$4 == \"missed\" && \$5 == 6 { f = 1 } END { exit !f }' out5/gaps.tsv"
+check "a fault in a gap is not found, and the gap explains it" "! awk -F'\t' '\$2 == \"blind\" && \$3 == \"flash\" { f = 1 } END { exit !f }' out5/findings.tsv && seen blind flash played.blind out5"
 mkdir -p out6; cp out5/findings.tsv out6/ 2>/dev/null; : > out6/gaps.tsv
 check "without the gap in the log that would be noticed" "! seen blind flash played.blind out6"
 # Repeated pictures are counted as such; pictures held back while the watcher sleeps are a gap.
