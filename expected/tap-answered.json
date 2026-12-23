@@ -1,0 +1,10 @@
+{
+ "video": "tap-answered.mp4",
+ "result": "clean",
+ "frames": 2,
+ "seconds": 3.0,
+ "moving_frames": 0,
+ "cuts_ms": [],
+ "events": [],
+ "finger": []
+}

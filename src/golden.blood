@@ -1,0 +1,74 @@
+/// Judges the drawn clips as files, ffmpeg included, and compares each report with the one stored for it in `expected/`:
+/// the same kinds of finding, in the same bands, within one frame.
+namespace motion_judge.golden
+
+/// One frame of a 60 Hz recording, ms, rounded up.
+const FRAME: i64 = 17
+
+@derive(Eq)
+struct Finding { kind: str, ms: i64, y: i64, bottom: i64 }
+
+priv fn findings(report: [u8]) -> Vec<Finding> fails { std.json.Bad } {
+    let out: Vec<Finding> = []
+    let c = std.json.Cursor.new(report)
+    for list in ["events", "finger"] {
+        let .Some(items) = c.opt_field(list)? else { continue }
+        while items.next_elem()? is .Some(e) {
+            out.push(Finding { kind: e.field("kind")?.as_str()?, ms: e.field("ms")?.as_i64()?, y: e.i64_or("y", 0)?, bottom: e.i64_or("bottom", 0)? })
+        }
+    }
+    out
+}
+
+priv fn apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// Is there one finding in `got` for each in `want`, and no other?
+fn same(want: Vec<Finding>, got: Vec<Finding>) -> bool {
+    if want.len() != got.len() { return false }
+    let used: Vec<bool> = Vec.filled(got.len(), false)
+    for w in want {
+        let hit = false
+        for k in 0..got.len() {
+            let g = got[k]
+            if !hit && !used[k] && g.kind == w.kind && apart(g.ms, w.ms) <= FRAME && apart(g.y, w.y) <= 24 && apart(g.bottom, w.bottom) <= 24 {
+                used[k] = true
+                hit = true
+            }
+        }
+        if !hit { return false }
+    }
+    true
+}
+
+/// Draws every clip into `work`, judges it, and compares the reports. How many don't match; a line for each goes onto `out`.
+pub fn check(expected: str, work: str, mut out: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { motion_judge.Trouble } {
+    let bad: u64 = 0
+    try {
+        for c in motion_judge.clips() {
+            c.save(work)?
+            let video = "$work/${c.name}.mp4"
+            let call: Vec<str> = [video.clone()]
+            if c.finger.len() > 0 { call.append_move(["--touch", "$work/${c.name}.touch.json"]) }
+            let said = ""
+            let _ = motion_judge.run(call, mut said)?
+            let ok = same(findings(std.sys.Fs.read("$expected/${c.name}.json")?.view_of())?, findings(std.sys.Fs.read("$video.motion.json")?.view_of())?)
+            if !ok { bad += 1 }
+            out.push("${if ok { "ok  " } else { "BAD " }} stored findings: $said")
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail motion_judge.Trouble { why: "$path: ${kind.message()}" },
+        std.json.Bad { .. } => fail motion_judge.Trouble { why: "a stored or written report is not JSON" },
+        _ => ?,
+    }
+    bad
+}
+
+test "findings match within a frame and a band, one for one" {
+    let a = Finding { kind: "flash", ms: 750, y: 596, bottom: 692 }
+    let b = Finding { ms: 766, y: 620, ..a.clone() }
+    let late = Finding { ms: 768, ..a.clone() }
+    assert same([a.clone()], [b.clone()])
+    assert !same([a.clone()], [late])
+    assert !same([a.clone(), a.clone()], [b.clone()])
+    assert !same([], [a])
+}

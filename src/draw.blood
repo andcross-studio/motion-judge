@@ -1,0 +1,208 @@
+/// Canvases, a small font, and PNG files.
+namespace motion_judge
+
+/// `depth` bytes a pixel: 1 grey, 3 red-green-blue.
+pub struct Canvas { w: u64, h: u64, depth: u64, px: Vec<u8> }
+
+@derive(Copy)
+pub struct Ink { r: u8, g: u8, b: u8 }
+
+pub const RED: Ink = Ink { r: 255, g: 0, b: 0 }
+pub const ORANGE: Ink = Ink { r: 255, g: 140, b: 0 }
+
+pub fn Ink.grey(v: u8) -> Ink { Ink { r: v, g: v, b: v } }
+
+pub fn Canvas.new(w: u64, h: u64, depth: u64, fill: u8) -> Canvas { Canvas { w, h, depth, px: Vec.filled(w * h * depth, fill) } }
+
+/// Lays `ink` over a pixel, `cover` 256ths of it; outside the canvas nothing happens.
+pub fn Canvas.dab(mut c: Canvas, x: i64, y: i64, ink: Ink, cover: u64) {
+    if x < 0 || y < 0 || x >= c.w.to_i64() || y >= c.h.to_i64() { return }
+    let at = (y.to_u64() * c.w + x.to_u64()) * c.depth
+    let of: [u8; 3] = [ink.r, ink.g, ink.b]
+    for k in 0..c.depth { c.px[at + k] = ((c.px[at + k].to_u64() * (256 - cover) + of[k].to_u64() * cover) / 256).to_u8() }
+}
+
+pub fn Canvas.fill(mut c: Canvas, x0: u64, y0: u64, x1: u64, y1: u64, ink: Ink) {
+    for y in y0..std.num.min(y1, c.h) {
+        for x in x0..std.num.min(x1, c.w) { c.dab(x.to_i64(), y.to_i64(), ink, 256) }
+    }
+}
+
+/// An outline two pixels thick.
+pub fn Canvas.frame(mut c: Canvas, x0: u64, y0: u64, x1: u64, y1: u64, ink: Ink) {
+    c.fill(x0, y0, x1, y0 + 2, ink)
+    c.fill(x0, y1 - 2, x1, y1, ink)
+    c.fill(x0, y0, x0 + 2, y1, ink)
+    c.fill(x1 - 2, y0, x1, y1, ink)
+}
+
+/// A ring, or a dot when `inner` is 0.
+pub fn Canvas.ring(mut c: Canvas, x: i64, y: i64, inner: f64, outer: f64, ink: Ink) {
+    let r = outer.to_i64() + 1
+    for dy in 0 - r..r + 1 {
+        for dx in 0 - r..r + 1 {
+            let d = (dx * dx + dy * dy).to_f64().sqrt()
+            if d <= outer && d >= inner { c.dab(x + dx, y + dy, ink, 256) }
+        }
+    }
+}
+
+/// Lays a grey picture (rows of `STRIDE`) down at `x`, `y`.
+pub fn Canvas.picture(mut c: Canvas, g: [u8], h: u64, x: u64, y: u64) {
+    for row in 0..h {
+        let at = ((y + row) * c.w + x) * c.depth
+        for k in 0..W {
+            let v = g[row * STRIDE + k]
+            for d in 0..c.depth { c.px[at + k * c.depth + d] = v }
+        }
+    }
+}
+
+priv const LETTERS: str = "0123456789-ABGHINRSTWabcdefghijklmnopqrstuvwxyz"
+/// Nine rows of five dots a letter; the baseline is under the seventh.
+priv const DOTS: [[u8; 9]; 47] = [
+    [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e, 0, 0], [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e, 0, 0], [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f, 0, 0],
+    [0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e, 0, 0], [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02, 0, 0], [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e, 0, 0],
+    [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e, 0, 0], [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08, 0, 0], [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e, 0, 0],
+    [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c, 0, 0], [0, 0, 0, 0x1f, 0, 0, 0, 0, 0],
+    [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0, 0], [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e, 0, 0], [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f, 0, 0],
+    [0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11, 0, 0], [0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e, 0, 0], [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11, 0, 0],
+    [0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11, 0, 0], [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e, 0, 0], [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0, 0],
+    [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11, 0, 0],
+    [0, 0, 0x0e, 0x01, 0x0f, 0x11, 0x0f, 0, 0], [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1e, 0, 0], [0, 0, 0x0e, 0x10, 0x10, 0x11, 0x0e, 0, 0],
+    [0x01, 0x01, 0x0d, 0x13, 0x11, 0x11, 0x0f, 0, 0], [0, 0, 0x0e, 0x11, 0x1f, 0x10, 0x0e, 0, 0], [0x06, 0x09, 0x08, 0x1c, 0x08, 0x08, 0x08, 0, 0],
+    [0, 0, 0x0f, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x0e], [0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11, 0, 0], [0x04, 0, 0x0c, 0x04, 0x04, 0x04, 0x0e, 0, 0],
+    [0x02, 0, 0x06, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c], [0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12, 0, 0], [0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e, 0, 0],
+    [0, 0, 0x1a, 0x15, 0x15, 0x15, 0x15, 0, 0], [0, 0, 0x16, 0x19, 0x11, 0x11, 0x11, 0, 0], [0, 0, 0x0e, 0x11, 0x11, 0x11, 0x0e, 0, 0],
+    [0, 0, 0x1e, 0x11, 0x11, 0x11, 0x1e, 0x10, 0x10], [0, 0, 0x0f, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x01], [0, 0, 0x16, 0x19, 0x10, 0x10, 0x10, 0, 0],
+    [0, 0, 0x0f, 0x10, 0x0e, 0x01, 0x1e, 0, 0], [0x08, 0x08, 0x1c, 0x08, 0x08, 0x09, 0x06, 0, 0], [0, 0, 0x11, 0x11, 0x11, 0x13, 0x0d, 0, 0],
+    [0, 0, 0x11, 0x11, 0x11, 0x0a, 0x04, 0, 0], [0, 0, 0x11, 0x11, 0x15, 0x15, 0x0a, 0, 0], [0, 0, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0, 0],
+    [0, 0, 0x11, 0x11, 0x11, 0x11, 0x0f, 0x01, 0x0e], [0, 0, 0x1f, 0x02, 0x04, 0x08, 0x1f, 0, 0],
+]
+
+/// How wide `s` is at `scale`.
+pub fn text_width(s: str, scale: f64) -> u64 { (s.len().to_f64() * 6.0 * scale).to_u64() }
+
+/// Is the dot at `col`, `row` of a letter set? 1 or 0, and 0 outside it.
+priv fn dot(rows: [u8; 9], col: i64, row: i64) -> f64 {
+    if col < 0 || col > 4 || row < 0 || row > 8 { return 0.0 }
+    if (rows[row.to_u64()].to_u64() >> (4 - col).to_u64()) & 1 == 1 { 1.0 } else { 0.0 }
+}
+
+/// Writes `s` with its baseline at `y`, `scale` pixels a dot, the edges smoothed.
+pub fn Canvas.text(mut c: Canvas, s: str, x: u64, y: u64, scale: f64, ink: Ink) {
+    for k in 0..s.len() {
+        let one: [u8; 1] = [s.byte(k)]
+        let which = std.bytes.find(LETTERS, 0, LETTERS.len(), one)
+        if which == LETTERS.len() { continue }
+        let rows = DOTS[which]
+        let left = x.to_i64() + (k.to_f64() * 6.0 * scale).to_i64()
+        let top = y.to_i64() - (7.0 * scale).to_i64()
+        for py in 0..(9.0 * scale).to_u64() + 1 {
+            for px in 0..(5.0 * scale).to_u64() + 1 {
+                let u = (px.to_f64() + 0.5) / scale - 0.5
+                let v = (py.to_f64() + 0.5) / scale - 0.5
+                let col = u.floor()
+                let row = v.floor()
+                let a = u - col
+                let b = v - row
+                let i = col.to_i64()
+                let j = row.to_i64()
+                let cover = (dot(rows, i, j) * (1.0 - a) + dot(rows, i + 1, j) * a) * (1.0 - b) + (dot(rows, i, j + 1) * (1.0 - a) + dot(rows, i + 1, j + 1) * a) * b
+                if cover > 0.0 { c.dab(left + px.to_i64(), top + py.to_i64(), ink, (cover * 256.0).to_u64()) }
+            }
+        }
+    }
+}
+
+/// Text on a dark plate, so it can be read on top of a picture.
+priv fn Canvas.label(mut c: Canvas, s: str, x: u64, y: u64, scale: f64, ink: Ink) {
+    let tall = (7.0 * scale).to_u64()
+    c.fill(x - 4, y - tall - 4, x + text_width(s, scale), y + 4, Ink.grey(20))
+    c.text(s, x, y, scale, ink)
+}
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_str(kind)
+    out.push_bytes(data)
+    let sum = std.hash.crc32(out.view_of()[from..])
+    out.push_u32_be(sum)
+}
+
+/// The canvas as a PNG file.
+pub fn Canvas.png(c: Canvas) -> Vec<u8> {
+    let row = c.w * c.depth
+    let raw: Vec<u8> = Vec.filled((row + 1) * c.h, 0)
+    for y in 0..c.h {
+        let at = y * (row + 1)
+        if y == 0 {
+            for k in 0..row { raw[k + 1] = c.px[k] }
+            continue
+        }
+        raw[at] = 2                             // each row as its difference from the one above
+        for k in 0..row { raw[at + 1 + k] = c.px[y * row + k].wrapping_sub(c.px[(y - 1) * row + k]) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(c.w.to_u32())
+    head.push_u32_be(c.h.to_u32())
+    head.push_bytes([8, if c.depth == 3 { 2 } else { 0 }, 0, 0, 0])
+    chunk(mut out, "IHDR", head.view_of())
+    let packed = std.compress.deflate.deflate_zlib_level(raw.view_of(), 4)
+    chunk(mut out, "IDAT", packed.view_of())
+    chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Four frames around each of up to eight findings, the ones most bands agree on first. `.None` without findings.
+pub fn faults_picture(f: Film, v: Verdict) -> Option<Canvas> {
+    let order: Vec<u64> = []
+    for k in 0..v.events.len() { order.push(k) }
+    order.sort_by { a, b => v.events[b].bands.cmp(v.events[a].bands) }
+    order.truncate(8)
+    if order.len() == 0 { return .None }
+    let c = Canvas.new(4 * W, order.len() * f.h, 3, 0)
+    for r in 0..order.len() {
+        let e = v.events[order[r]]
+        let top = r * f.h
+        let near: [i64; 4] = [-1, 0, 1, 3]
+        for k in 0..4u64 {
+            let t = std.num.clamp(e.frame.to_i64() + near[k], 0, f.g.len().to_i64() - 1).to_u64()
+            c.picture(f.g[t].view_of(), f.h, k * W, top)
+            c.frame(k * W + 1, top + std.num.max(e.y, 1), (k + 1) * W - 1, top + std.num.min(e.bottom, f.h - 2), RED)
+        }
+        c.label("${e.kind} ${e.ms} ms", 8, top + 34, 2.5, RED)
+    }
+    .Some(c)
+}
+
+/// The drag in ten pictures, a ring where the finger was. `shift` lines its clock up with the recording's.
+pub fn finger_picture(f: Film, touch: Touch, shift: f64) -> Canvas {
+    let c = Canvas.new(5 * (W + 6), 2 * f.h, 3, 0)
+    let s = touch.samples.view_of()
+    let first = s[0].ms + shift
+    let last = s[s.len() - 1].ms + shift
+    for k in 0..10u64 {
+        let ms = first + (last + 250.0 - first) * k.to_f64() / 9.0
+        let t: u64 = 0
+        for q in 1..f.at.len() {
+            if (f.at[q] - ms).abs() < (f.at[t] - ms).abs() { t = q }
+        }
+        let left = (k % 5) * (W + 6)
+        let top = (k / 5) * f.h
+        c.picture(f.g[t].view_of(), f.h, left, top)
+        if ms <= last {
+            let x = touch.x_at(ms - shift).to_i64()
+            let y = touch.y_at(ms - shift).to_i64()
+            if x >= 0 && x < W.to_i64() && y >= 0 && y < f.h.to_i64() {
+                c.ring(left.to_i64() + x, top.to_i64() + y, 13.5, 16.5, ORANGE)
+                c.ring(left.to_i64() + x, top.to_i64() + y, 0.0, 4.0, ORANGE)
+            }
+        }
+        c.label("${plain(ms - first)} ms", left + W / 2 - 40, top + 30, 2.0, ORANGE)
+    }
+    c
+}

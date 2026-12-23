@@ -1,6 +1,5 @@
-__pycache__/
-*.pyc
-.venv/
+.blood/
+out/
 .DS_Store
 *.mp4
 *.mov

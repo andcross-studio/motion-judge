@@ -1,0 +1,161 @@
+/// motion-judge: is the motion in this screen recording smooth?
+namespace motion_judge
+
+const VERSION: str = "2.0.0"
+
+const HELP: str = """
+    motion-judge VIDEO… [--touch FILE] [--json]: is this motion smooth? Reads every frame of a screen recording; no AI model.
+
+    Each frame is cut into bands 24 pt high. For each band and frame it finds how far the band moved (its best vertical shift) and
+    how much changed that no movement explains. From those tracks:
+      flash      a band that is standing still changes and changes back within 130 ms
+      jump       a band moves far more in one frame than in the frames around it
+      backtrack  a band moves against its own direction for a frame or two, then goes on
+      pop        a large part of the screen is replaced in a single frame, with no movement or fade
+      freeze     the picture stands still for 80 ms or more in the middle of a movement (true timing only on a real device)
+    With --touch (one video; where the finger was: {"width": 402, "samples": [{"ms": 0, "x": 24, "y": 470}, …]}, ms on any clock
+    that starts near the recording's, "width" the screen's width in the units of x and y), it also asks whether the screen did what
+    the finger asked:
+      wrong-way  the finger drags one way and what moves goes the other
+      unmoved    the finger drags 24 pt or more in 300 ms and nothing moves
+      late       the screen follows more than 120 ms behind the finger (only with "began_ms" and "exact": true in the touch file)
+      slow       a tap changes something only after more than 700 ms
+      ignored    a tap changes nothing before the next one, or the end
+    Prints one line per finding, writes VIDEO.motion.json, VIDEO.motion.png (four frames around each of the worst findings) and,
+    with --touch, VIDEO.finger.png (the drag in ten pictures, a ring where the finger was).
+    --json prints one JSON document instead of the lines. Exit 0: clean; 1: findings; 2: a video or touch file could not be read, or
+    the call was wrong. Findings are advice: some are false alarms (README).
+
+    motion-judge --examples DIR  draws short clips, most with a planted fault, to try it on
+    motion-judge --selftest      plants known faults and checks each is found; with a folder of stored findings, compares with those
+    motion-judge --version
+    """
+
+/// The call was wrong, or something it needs is missing.
+pub struct Trouble { why: str }
+
+priv fn trouble(e: std.sys.IoError) -> Trouble { Trouble { why: "${e}" } }
+
+/// Judges a film already read. The second value is the shift between the finger's clock and the recording's.
+pub fn weigh(f: Film, touch: Option<Touch>) -> (Verdict, Option<Vec<FingerEvent>>, f64) needs { std.tasks.Tasks } {
+    let tr = tracks(f)
+    let v = if f.g.len() >= 8 { judge(tr, f.at) } else { Verdict { frames: f.g.len(), seconds: f.end / 1000.0, moving: 0, cuts: [], events: [] } }
+    if touch is .Some(t) {
+        let (finger, shift) = follow(tr, f.at, f.end, t)
+        return (v, .Some(finger), shift)
+    }
+    (v, .None, 0.0)
+}
+
+/// Judges one recording and writes its files beside it.
+pub fn report(video: str, touch: Option<Touch>) -> Report needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+    let parts = video.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let film = try { read(video, std.tasks.Tasks.width())? } catch {
+        ReadError.NoFfmpeg => fail Trouble { why: "ffmpeg is not on the PATH; install it (it decodes the recordings)" },
+        ReadError.Unreadable => return Report { video: name, readable: false, verdict: Verdict { frames: 0, seconds: 0.0, moving: 0, cuts: [], events: [] }, finger: .None },
+    }
+    let (verdict, finger, shift) = weigh(film, touch)
+    let r = Report { video: name, readable: true, verdict, finger }
+    try {
+        if touch is .Some(t) { std.sys.Fs.write("$video.finger.png", finger_picture(film, t, shift).png())? }
+        if faults_picture(film, r.verdict) is .Some(c) { std.sys.Fs.write("$video.motion.png", c.png())? }
+        std.sys.write_text("$video.motion.json", std.json.format_pretty_with(r.json(), std.json.PrettyOptions { indent: 1 }) ?? "")?
+    } catch { e => fail trouble(e) }
+    r
+}
+
+/// `s` in at least `n` columns.
+priv fn pad(s: str, n: u64, right: bool) -> str {
+    let blank = ""
+    for k in s.len()..std.num.max(n, s.len()) { blank.push(" ") }
+    if right { "$blank$s" } else { "$s$blank" }
+}
+
+/// A report as lines to read.
+pub fn Report.lines(r: Report) -> str {
+    if !r.readable { return "CAN'T READ ${r.video}\n" }
+    let v = r.verdict
+    let few = if v.frames >= 8 { "" } else { "; almost nothing moved, or the recorder caught too few frames" }
+    let s = "${if r.findings() > 0 { "FINDINGS" } else { "CLEAN" }} ${r.video}: ${v.frames} frames, ${v.moving} moving, ${r.findings()} finding(s)$few\n"
+    for e in v.events { s.push("   ${pad("${e.ms}", 6, true)} ms  ${pad(e.kind, 9, false)} y ${e.y}-${e.bottom}  ${e.text}\n") }
+    if r.finger is .Some(f) {
+        for e in f { s.push("   ${pad("${e.ms}", 6, true)} ms  ${pad(e.kind, 9, false)} ${e.text}\n") }
+    }
+    s
+}
+
+/// Runs the command; the exit status. What it would print goes onto `out`.
+pub fn run(args: Vec<str>, mut out: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+    let json = false
+    let videos: Vec<str> = []
+    let touch: Option<Touch> = .None
+    let k: u64 = 0
+    while k < args.len() {
+        let a = args[k]
+        k += 1
+        if a == "--json" { json = true }
+        else if a == "--touch" {
+            if k == args.len() { fail Trouble { why: "--touch needs a file" } }
+            let path = args[k]
+            k += 1
+            touch = .Some(try { Touch.parse(std.sys.Fs.read_text(path)?)? } catch {
+                std.sys.IoError { .. } => fail Trouble { why: "can't read the touch file $path" },
+                _ => fail Trouble { why: "$path is not a touch file (README)" },
+            })
+        }
+        else if a.starts_with("-") { fail Trouble { why: "unknown option $a (--help lists them)" } }
+        else { videos.push(a.clone()) }
+    }
+    if videos.len() == 0 { fail Trouble { why: "name a video (--help says how)" } }
+    if touch.is_some() && videos.len() != 1 { fail Trouble { why: "--touch goes with one video" } }
+    if touch is .Some(t) && t.samples.len() == 0 { fail Trouble { why: "the touch file has no samples" } }
+    let unread = false
+    let findings = false
+    if json { out.push("{\"schema\": \"motion-judge/1\", \"videos\": [") }
+    for n in 0..videos.len() {
+        let r = report(videos[n], touch)?
+        if !r.readable { unread = true }
+        if r.findings() > 0 { findings = true }
+        if json {
+            if n > 0 { out.push(", ") }
+            out.push(r.json())
+        } else { out.push(r.lines()) }
+    }
+    if json { out.push("]}\n") }
+    if unread { 2 } else if findings { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let out = ""
+        let code = try {
+            if args.len() == 1 && args[0] == "--selftest" { selftest(.None, mut out)? }
+            else if args.len() == 2 && args[0] == "--selftest" { selftest(.Some(args[1].clone()), mut out)? }
+            else if args.len() == 1 && args[0] == "--version" {
+                out.push("motion-judge $VERSION\n")
+                0
+            } else if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+                out.push(HELP)
+                0
+            } else if args.len() == 2 && args[0] == "--examples" {
+                try {
+                    std.sys.Fs.make_dir_all(args[1])?
+                    for c in clips() {
+                        c.save(args[1])?
+                        out.push("wrote ${args[1]}/${c.name}.mp4\n")
+                    }
+                } catch { e => fail trouble(e) }
+                0
+            } else { run(args, mut out)? }
+        } catch {
+            Trouble { why } => {
+                std.sys.Stdio.eprintln("motion-judge: $why")
+                2
+            }
+        }
+        std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 2 }
+        code
+    }
+}

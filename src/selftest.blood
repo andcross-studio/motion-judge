@@ -1,0 +1,86 @@
+/// Plants known faults and checks that each is found, and that clean clips stay silent.
+namespace motion_judge
+
+/// A drawn clip as a film, without going through a video file.
+priv fn Clip.film(c: Clip) -> Film {
+    let f = Film.new(CLIP_H)
+    let wide: Vec<u8> = Vec.filled(CLIP_H * STRIDE, 0)
+    for t in 0..c.frames.len() {
+        if c.uneven && skipped(t) { continue }
+        widen_rows(c.frames[t].view_of(), CLIP_H, mut wide.view_of_mut())
+        f.add(wide.view_of(), t.to_f64() * 1000.0 / 60.0)
+    }
+    f
+}
+
+priv fn Clip.touch(c: Clip) -> Option<Touch> {
+    if c.finger.len() == 0 { return .None }
+    let samples: Vec<Sample> = []
+    for p in c.finger { samples.push(Sample { ms: p.ms + c.began, ..p }) }
+    .Some(Touch { samples, width: W.to_f64(), began: c.began, has_began: true, exact: false })
+}
+
+/// Did the judge find what was planted, where it was planted, and nothing in a clean clip?
+priv fn Clip.right(c: Clip, v: Verdict, finger: Option<Vec<FingerEvent>>) -> bool {
+    if finger is .Some(f) {
+        for e in f {
+            if e.kind != c.want { return false }
+        }
+        return (f.len() > 0) == (c.want != "")
+    }
+    let hit = false
+    for e in v.events {
+        if e.ms < 610 || e.ms > 890 { return false }
+        if e.kind == c.want { hit = true }
+    }
+    if c.want == "" { v.events.len() == 0 } else { hit }
+}
+
+/// 0 when every check holds. With a folder of stored findings, the drawn clips are compared with those too.
+pub fn selftest(expected: Option<str>, mut out: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+    let bad: u64 = 0
+    let all = clips()
+    for c in all {
+        let (v, finger, _) = weigh(c.film(), c.touch())
+        let ok = c.right(v, finger)
+        if !ok { bad += 1 }
+        out.push("${if ok { "ok  " } else { "BAD " }} ${c.name} ->")
+        for e in v.events { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }
+        if finger is .Some(f) {
+            for e in f { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }
+        }
+        out.push("\n")
+    }
+    try {
+        let dir = std.r#test.TempDir.with_prefix("motion-judge")?
+        let d = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for c in all {
+            if c.name == "smooth" || c.name == "flash" || c.name == "drag-stuck" { c.save(d)? }
+        }
+        std.sys.write_text("$d/bad.mp4", "not a video")?
+        let calls: Vec<(str, u8, Vec<str>)> = [
+            ("clean", 0, ["$d/smooth.mp4"]),
+            ("findings", 1, ["$d/flash.mp4"]),
+            ("unreadable", 2, ["$d/bad.mp4"]),
+            ("a drag on a frozen screen", 1, ["$d/drag-stuck.mp4", "--touch", "$d/drag-stuck.touch.json"]),
+        ]
+        for call in calls {
+            let args = call.2.clone()
+            args.push("--json")
+            let said = ""
+            let got = try { run(args, mut said)? } catch { Trouble { why } => {
+                said = why
+                99
+            } }
+            let ok = got == call.1 && said.starts_with("{\"schema\": \"motion-judge/1\"")
+            if !ok { bad += 1 }
+            out.push("${if ok { "ok  " } else { "BAD " }} exit $got: ${call.0}\n")
+        }
+        if expected is .Some(e) { bad += motion_judge.golden.check(e, d, mut out)? }
+    } catch {
+        std.sys.IoError { kind, path } => fail Trouble { why: "$path: ${kind.message()}" },
+        _ => ?,
+    }
+    if bad == 0 { 0 } else { 1 }
+}

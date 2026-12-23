@@ -1,0 +1,10 @@
+{
+ "video": "drag-follows.mp4",
+ "result": "clean",
+ "frames": 60,
+ "seconds": 1.2,
+ "moving_frames": 58,
+ "cuts_ms": [],
+ "events": [],
+ "finger": []
+}

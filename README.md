@@ -8,30 +8,27 @@ If you also give it the finger's path, it says whether the screen did what the f
 It works on a recording from anything: iOS, Android, web or desktop. It judges **vertical** movement only (see
 [Limits](#limits)).
 
-![Ten pictures of one upward drag, with an orange ring where the finger was. In the ninth the panels have sprung back down.](examples/finger.png)
+![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
 
-A real bug it found. The finger drags a panel up to the top and the panels follow it. At the end, as the finger lets go,
-they all spring back. The tool said:
+A page scrolls, and its bottom bar goes blank for three frames: 50 ms, easy to feel and hard to see. The tool says:
 
 ```
-FINDINGS up.mp4: 229 frames, 104 moving, 2 finding(s)
-     6000 ms  unmoved   the finger went -26 pt in 300 ms and nothing moved
-     6450 ms  wrong-way the finger went -26 pt, the screen +406 pt
+FINDINGS flash.mp4: 77 frames, 59 moving, 1 finding(s)
+      750 ms  flash     y 620-668  50 ms
 ```
 
-(The picture is cropped. It counts from the start of the drag, the text from the start of the video. The tool lines up the
-finger with the video by estimate, so the ring can be a few frames off: here it is still drawn just after the finger let go.)
+It also draws the picture above, with the frames around each finding. (Cropped here: this is the lower half.)
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/). It fetches Python, OpenCV and NumPy the first time.
+You need [ffmpeg](https://ffmpeg.org) on the `PATH`. Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
+[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. Then:
 
 ```sh
-git clone https://github.com/andcross-studio/motion-judge
-cd motion-judge
-uv run examples/make_clips.py                              # draws two short clips, each with a planted fault
-uv run motion_judge.py flash.mp4
-uv run motion_judge.py drag.mp4 --touch drag.touch.json
+tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
+./motion-judge --examples clips                         # draws short clips, most with a planted fault
+./motion-judge clips/flash.mp4
+./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
 ```
 
 Then give it your own recording. You can name several videos at once, but only one with `--touch`.
@@ -41,10 +38,6 @@ Beside each video it writes:
 - `VIDEO.motion.json`: the findings
 - `VIDEO.motion.png`: the frames around up to eight findings, when there are any from the first table below
 - `VIDEO.finger.png`: the drag in ten pictures, with `--touch`
-
-This is the lower half of `flash.mp4.motion.png`. The bottom bar goes blank for three frames:
-
-![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
 
 ## What it finds
 
@@ -64,7 +57,8 @@ With `--touch`:
 |---|---|
 | `wrong-way` | the finger went one way, the screen the other |
 | `unmoved` | the finger dragged 24 pt or more in 300 ms and nothing moved |
-| `ignored` | a tap changed nothing in 700 ms |
+| `slow` | a tap was answered only after more than 700 ms |
+| `ignored` | a tap changed nothing before the next one, or the end |
 | `late` | the screen follows more than 120 ms behind the finger (needs `exact`, below) |
 
 ## The touch file
@@ -105,7 +99,7 @@ app with agent-device first, then run this in the folder where you want the vide
 ```sh
 # from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; WIDTH is the screen's width in points
 WIDTH=402 python3 record_drag.py agent-device drag.mp4 200 600 300:900:300
-uv run motion_judge.py drag.mp4 --touch drag.touch.json
+motion-judge drag.mp4 --touch drag.touch.json
 ```
 
 ## In a script
@@ -113,21 +107,21 @@ uv run motion_judge.py drag.mp4 --touch drag.touch.json
 `--json` prints one JSON document instead of the lines:
 
 ```sh
-uv run motion_judge.py flash.mp4 --json
+motion-judge flash.mp4 --json
 ```
 
 ```json
-{"schema": "motion-judge/1", "videos": [{"video": "flash.mp4", "result": "findings", "frames": 77, "events": [{"ms": 733, "kind": "flash", "text": "50 ms"}]}]}
+{"schema": "motion-judge/1", "videos": [{"video": "flash.mp4", "result": "findings", "frames": 77, "seconds": 1.4, "moving_frames": 59, "cuts_ms": [], "events": [{"frame": 43, "ms": 750, "kind": "flash", "size": 0.99, "y": 620, "text": "50 ms", "bands": 2, "bottom": 668}]}]}
 ```
 
-(Shortened: there are more fields.) `result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
+`result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
 in `finger`.
 
 | Exit code | Means |
 |---|---|
 | 0 | clean |
 | 1 | findings |
-| 2 | a video or touch file could not be read, or the call was wrong |
+| 2 | a video or touch file could not be read, ffmpeg is missing, or the call was wrong |
 
 ## How it works
 
@@ -137,8 +131,39 @@ and measures what no shift explains. The findings are rules over those tracks: a
 far larger than its neighbours', in at least four bands at once. With `--touch`, it finds the time shift at which the
 finger and the screen agree best, then compares them 300 ms at a time.
 
-`uv run motion_judge.py --selftest` plants each fault except `late` in a drawn page and checks that it is found, and that
-a smooth scroll is not flagged.
+ffmpeg decodes the video, shrinks it and makes it grey. Everything else is [Blood](https://blood-lang.org), with no other
+dependency: [film.blood](src/film.blood) reads the pictures and when each was shown, [tracks.blood](src/tracks.blood) finds the
+shifts, [judge.blood](src/judge.blood) and [follow.blood](src/follow.blood) hold the rules, and [draw.blood](src/draw.blood)
+draws the pictures.
+
+## Coming from the Python version
+
+The command line, exit codes and files are the same. Reported times are one frame later: they used to be one frame too early.
+
+## Building it
+
+It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs Clang 16 or newer. `./build.sh` makes
+`out/motion-judge`.
+
+## Speed
+
+Whole runs, from the video file to the written pictures, on 2 cores of an AMD Ryzen 9 7940HS that was also doing other work:
+
+| Recording | Python and OpenCV version | This program | ffmpeg decoding alone |
+|---|---|---|---|
+| 6.5 s, 660 × 1434, a panel dragged by a finger | 13.8 s | 0.36 s | 0.17 s |
+| 87 s, 1124 × 2436, mostly standing still | 50 s | 16 s | 11 s |
+
+The first row is the best of five runs, the second a single run on a busier machine. Most of the time left is ffmpeg's: when much
+moves, the old version spent nearly all of its time looking for shifts, which is now the small part.
+
+## Tests
+
+- `motion-judge --selftest` plants each fault except `late` in a drawn page, checks that it is found, and that a smooth scroll and
+  a good drag are not flagged. It repeats the faults with every fifth picture missing, as a busy recorder leaves them.
+- `motion-judge --selftest expected` also judges the clips as video files and compares with [expected/](expected), the findings of the
+  Python and OpenCV version this one replaced: the same kind of finding, in the same band, within one frame. CI runs it on Linux and
+  macOS.
 
 ## Limits
 
