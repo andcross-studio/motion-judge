@@ -3,6 +3,7 @@
 # pictures, one never comes, one is switched off at first and again at the end.
 # tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 100 s
 set -u
+export BLOOD_THREADS=6      # a thread for each ring and one more
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }

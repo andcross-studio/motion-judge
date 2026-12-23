@@ -66,9 +66,6 @@ pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> Slept needs { Wait
     if woke >= 0 { .Woken { n: woke.to_u64() } } else { .Over }
 }
 
-/// The number of the newest picture in a mapped page, as it is now; its low half, which is what the kernel compares.
-priv fn PageMap.newest(p: PageMap) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(p.addr + AT_NEWEST).read().to_u64() }
-
 /// How long a simulator publishes everything after a picture has woken somebody: 3 s, less a little for doubt.
 pub const KNOWS: u64 = 2_900_000_000
 
@@ -97,58 +94,55 @@ pub fn Post.known(p: Post, seq: u64, now: u64) -> bool {
     from != 0 && from <= (seq & 0xffff_ffff) && (asked >= now || now - asked < KNOWS)
 }
 
-/// Does nothing but wait on every ring until `stop`. Reading and judging a picture takes a few ms, and one that is published just then
-/// wakes nobody: after a rest the simulator would hold the next second back. So somebody else is always asleep here. Has its own maps, and
-/// looks once a second which rings are there and which phones are switched off.
-pub fn stand_by(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.Unsafe, WaitSys } {
-    let before: Vec<Option<(u64, u64, u64)>> = []
+/// Does nothing but wait on one ring until `stop`. Reading and judging a picture takes a few ms, and one that is published just then wakes
+/// nobody: after a rest the simulator would hold the next second back. So here somebody is always asleep. Each ring has a thread of its
+/// own, because a wait on several names only one of those that woke it. It opens the ring for itself, and looks once a second whether that
+/// is still there and its phone switched on.
+pub fn stand_by(post: Post, off: str, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, WaitSys } {
+    let before: Option<(u64, u64, u64)> = .None
     while !stop.load(.Acquire) {
-        let pages: Vec<PageMap> = Vec.new_linear<PageMap>()
-        defer close_pages(move pages)
-        let whose: Vec<u64> = []
-        let files: Vec<Option<(u64, u64, u64)>> = []
-        for k in 0..posts.len() {
-            files.push(present(posts[k], off))
-            if k < before.len() && before[k] != files[k] { posts[k].forget() }           // another ring, with its own numbers
-            if files[k].is_none() { continue }
-            match move (try std.sys.Fs.open(posts[k].path, .Read)) {
-                .Ok(fd) => {
-                    pages.push_linear(PageMap.of(fd))
-                    whose.push(k)
-                    let _ = (try std.sys.Fs.close(move fd)).is_ok()
-                }
-                .Err(_) => {}
-            }
+        let file = present(post, off)
+        if file != before { post.forget() }                    // another ring, with its own numbers
+        before = file
+        if file.is_none() {
+            std.sys.Clock.sleep(std.time.millis(250))
+            continue
         }
-        let looked = std.sys.Clock.now()
-        while !stop.load(.Acquire) {
-            let at: Vec<(u64, u64)> = []
-            for n in 0..pages.len() { at.push((pages[n].addr, if pages[n].addr == 0 { 0 } else { pages[n].newest() })) }
-            match sleep_until_published(at, 250) {
-                .Woken { n } => posts[whose[n]].woken(at[n].1 + 1, std.sys.Clock.now()),
-                .Over => {}
-                .Cannot => std.sys.Clock.sleep(std.time.millis(100)),
+        match move (try Ring.open(post.path)) {
+            .Ok(r) => {
+                stand_at(post, mut r, file, off, stop)
+                Ring.close(move r)
             }
-            if std.sys.Clock.now() - looked >= 1_000_000_000 {
-                looked = std.sys.Clock.now()
-                let same = true
-                for k in 0..posts.len() {
-                    if present(posts[k], off) != files[k] { same = false }
-                }
-                if !same { break }
-            }
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(250)),
         }
-        before = files.clone()
     }
+}
+
+/// Waits on this ring, until it isn't the one to wait on any more.
+priv fn stand_at(post: Post, mut r: Ring, file: Option<(u64, u64, u64)>, off: str, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, WaitSys } {
+    let looked = std.sys.Clock.now()
+    while !stop.load(.Acquire) {
+        let at = r.peek()
+        match sleep_until_published([at], 250) {
+            .Woken { .. } => post.woken(at.1 + 1, std.sys.Clock.now()),
+            .Over => {}
+            .Cannot => std.sys.Clock.sleep(std.time.millis(100)),
+        }
+        if std.sys.Clock.now() - looked >= 1_000_000_000 {
+            looked = std.sys.Clock.now()
+            if present(post, off) != file { return }
+        }
+    }
+}
+
+/// One `stand_by` for each ring, at the same time.
+pub fn stand_by_all(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.tasks.Tasks, WaitSys } {
+    std.tasks.parallel_for(posts.len(), { k => stand_by(posts[k], off, stop) })
 }
 
 /// The ring's file, unless there is none or its phone is switched off.
 priv fn present(p: Post, off: str) -> Option<(u64, u64, u64)> needs { std.sys.Fs } {
     if off != "" && file_at("$off/${p.name}").is_some() { .None } else { file_at(p.path) }
-}
-
-priv fn close_pages(move pages: Vec<PageMap>) needs { WaitSys } {
-    for p in move pages { PageMap.close(move p) }
 }
 
 /// For the tests: wakes whoever waits for the ring, as the simulator does. How many there were; one where the system can't tell.

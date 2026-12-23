@@ -82,6 +82,12 @@ priv fn Ring.seq(r: Ring, slot: u64) -> u64 { r.long(AT_SLOT + slot * SLOT_SIZE)
 /// What to wait for: the page's address and the newest picture's number at the last look.
 pub fn Ring.next(r: Ring) -> (u64, u64) { (r.page.address(), r.long(AT_NEWEST)) }
 
+/// The same, read afresh.
+pub fn Ring.peek(mut r: Ring) -> (u64, u64) needs { std.sys.Fs } {
+    let _ = r.refresh()
+    r.next()
+}
+
 /// How many pictures the simulator has drawn and not replaced at once, and how many of those it has copied into the ring, by its own
 /// count at the last look. It holds pictures back while it thinks nobody wants them.
 pub fn Ring.counts(r: Ring) -> (u64, u64) { (r.long(AT_DRAWN) - std.num.min(r.long(AT_DRAWN), r.long(AT_REPLACED)), r.long(AT_COPIED)) }
