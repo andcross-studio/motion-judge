@@ -1,6 +1,6 @@
 # motion-judge
 
-![motion-judge finds vertical jank in screen recordings. Written in the Blood programming language. Four frames of a page scrolling: in the middle two, the bar is blank for 50 ms.](art/motion-judge.png)
+![motion-judge finds jank in recordings and changes in pictures. Written in the Blood programming language. Left: a bar that goes blank for 50 ms in a recording. Right: a word that is missing between two pictures of a page.](art/motion-judge.png)
 
 Two checks for what an app or a page looks like:
 
