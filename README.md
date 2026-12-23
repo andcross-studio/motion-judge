@@ -145,6 +145,18 @@ The command line, exit codes and files are the same. Reported times are one fram
 It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs Clang 16 or newer. `./build.sh` makes
 `out/motion-judge`.
 
+## Speed
+
+Whole runs, from the video file to the written pictures, on 2 cores of an AMD Ryzen 9 7940HS that was also doing other work:
+
+| Recording | Python and OpenCV version | This program | ffmpeg decoding alone |
+|---|---|---|---|
+| 6.5 s, 660 × 1434, a panel dragged by a finger | 13.8 s | 0.36 s | 0.17 s |
+| 87 s, 660 × 1434, mostly standing still | 50 s | 16 s | 11 s |
+
+The first row is the best of five runs, the second a single run on a busier machine. Most of the time left is ffmpeg's: when much
+moves, the old version spent nearly all of its time looking for shifts, which is now the small part.
+
 ## Tests
 
 - `motion-judge --selftest` plants each fault except `late` in a drawn page, checks that it is found, and that a smooth scroll and
