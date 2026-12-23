@@ -158,9 +158,9 @@ None of them records the finger's path, so either run without `--touch` or have 
 
 For iOS simulators, `motion-judge record` makes one drag, records it and writes the touch file. It uses
 [agent-device](https://github.com/callstack/agent-device); open your app with that first.
+Here the finger goes from y 600 to 300 in 0.9 s at x 200, then holds for 0.3 s, on a screen 402 points wide:
 
 ```sh
-# from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; the screen is 402 points wide
 motion-judge record drag.mp4 200 600 300:900:300 --width 402
 motion-judge drag.mp4 --touch drag.touch.json
 ```
