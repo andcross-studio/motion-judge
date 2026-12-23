@@ -12,7 +12,7 @@ const HELP: str = """
       not seen: from, to, name, "off" and "back" while DIR/NAME exists (--off: then nothing is read, and the simulator isn't asked for
       pictures), "missed" and how many pictures, or "gone" and "back" when a ring disappears and returns (the others are
       watched on meanwhile), or "held" and how many pictures the simulator drew and showed nobody, because it didn't know that
-      anybody was looking. At the end a summary with every name's gaps. No picture is kept.
+      anybody was looking ("starting" in the first moments, when it can't know yet), or "down" when the watcher itself wasn't running. At the end a summary with every name's gaps. No picture is kept.
       Exit 0: over; 2: wrong call; 75: less than MB megabytes free (default 4096).
     motion-judge --watch --table DIR     the findings by command and kind: first a part that jumps while the rest moves on,
       flash and backtrack; then the others; last "uneven pace", the whole page leaping between pictures that came unevenly. That is
@@ -48,6 +48,7 @@ priv struct Phone {
     since: i64                     // when that was last looked at
     left: i64                      // since when it is not watched; 0 before the first look
     why: str                       // "gone" or "off"
+    came: u64                      // when its ring was opened (this machine's clock)
 }
 
 /// `n` pictures drawn and not published after picture `after`, as seen at `at` (this machine's clock); in UTC, between `from` and `to`.
@@ -59,7 +60,7 @@ priv fn Phone.new(name: str, path: str) -> Phone {
     let h = shrink.out_h
     Phone {
         name: name.clone(), path: path.clone(), live: Live.new(h), shrink, small: Vec.filled(h * motion_judge.STRIDE, 0),
-        last: 0, start: 0, pictures: 0, missed: 0, moving: 0, told: 0, here: false, file: (0, 0, 0), seen: 0, counts: (0, 0), newest: 0, always: false, open: [], stretches: [], same: 0, since: 0, left: 0, why: "",
+        last: 0, start: 0, pictures: 0, missed: 0, moving: 0, told: 0, here: false, file: (0, 0, 0), seen: 0, counts: (0, 0), newest: 0, always: false, open: [], stretches: [], same: 0, since: 0, left: 0, why: "", came: 0,
     }
 }
 
@@ -179,9 +180,10 @@ priv fn Phone.leave(mut p: Phone, why: str, dir: str, commands: str) needs { std
 priv fn Phone.switched_off(p: Phone, off: str) -> bool needs { std.sys.Fs } { off != "" && file_at("$off/${p.name}").is_some() }
 
 /// Its ring is there. A new one starts a new stretch, with its own numbers and perhaps its own size.
-priv fn Phone.arrive(mut p: Phone, r: Ring, file: (u64, u64, u64), dir: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn Phone.arrive(mut p: Phone, r: Ring, file: (u64, u64, u64), dir: str) needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     if p.here { return }
     p.here = true
+    p.came = clock()
     p.why = ""
     p.file = file
     p.last = 0
@@ -318,6 +320,15 @@ priv fn Phone.account(mut p: Phone, ring: Ring) needs { std.sys.Clock, WaitSys }
     p.since = now
 }
 
+/// Until the simulator has noticed a new watcher it goes on showing one picture a second, so the first moments are always held back. That is
+/// no gap in the watching, but only until it has noticed us once, and for 2 s at most (`since` the ring was opened).
+priv fn starting(all: Vec<Stretch>, file: u64, seq: u64, since: u64) -> bool {
+    for s in all {
+        if s.file == file && s.from <= (seq & 0xffff_ffff) { return false }
+    }
+    since <= 2_000_000_000
+}
+
 /// While the simulator knows of us it leaves out only pictures that are the same as the one before. Otherwise it holds pictures back, and
 /// that is a gap; when in doubt it counts as one. Decides what is older than half a second, or `all`.
 priv fn Phone.settle(mut p: Phone, dir: str, all: bool) needs { std.sys.Fs, WaitSys } fails { std.sys.IoError } {
@@ -326,7 +337,8 @@ priv fn Phone.settle(mut p: Phone, dir: str, all: bool) needs { std.sys.Fs, Wait
     while n < p.open.len() && (all || now - p.open[n].at > 500_000_000) {
         let o = p.open[n]
         n += 1
-        if p.always || known(p.stretches, p.file.1, o.after, o.at) { p.same += o.n } else { note_gap(dir, o.from, stamp(o.to), p.name, "held", o.n)? }
+        if p.always || known(p.stretches, p.file.1, o.after, o.at) { p.same += o.n }
+        else { note_gap(dir, o.from, stamp(o.to), p.name, if starting(p.stretches, p.file.1, o.after, o.at - std.num.min(o.at, p.came)) { "starting" } else { "held" }, o.n)? }
     }
     if n > 0 { p.open.drop_front(n) }
 }
@@ -407,6 +419,9 @@ pub fn coverage(watched: str, gaps: str) -> str {
         let since_off = false
         let offs: u64 = 0
         let held: u64 = 0
+        let early: u64 = 0
+        let downs: u64 = 0
+        let down: f64 = 0.0
         for line in gaps.lines() {
             let f = line.split("\t")
             if f.len() != 5 || f[2] != name { continue }
@@ -427,6 +442,13 @@ pub fn coverage(watched: str, gaps: str) -> str {
                 since_off = true
                 offs += 1
             }
+            else if f[3] == "starting" { early += std.num.parse_u64(f[4]) ?? 0 }
+            else if f[3] == "down" {
+                downs += 1
+                down += if gone != "" && !since_off { seconds_between(gone, f[1]) } else { s }
+                gone = ""
+                since_off = false
+            }
             else if f[3] == "held" { held += std.num.parse_u64(f[4]) ?? 0 }
             else {
                 gone = ""
@@ -441,6 +463,8 @@ pub fn coverage(watched: str, gaps: str) -> str {
         if held > 0 { out.push("; $held HELD BACK while its simulator didn't know of us") }
         if missed + held > 0 { out.push("; not seen: ${std.text.fmt_f64_fixed_ties_even(share, 2)}%") }
         if same > 0 { out.push("; $same more only repeated the one before") }
+        if early > 0 { out.push("; $early held back while starting") }
+        if downs > 0 { out.push("; the watcher was DOWN $downs time(s), ${short(down)} s in all") }
         if offs > 0 { out.push("; switched OFF $offs time(s)") }
         if trips > 0 { out.push("; not watched $trips time(s), ${short(away)} s in all") }
         if gone != "" { out.push(if since_off { "; it is OFF since $gone" } else { "; its ring is GONE since $gone" }) }
@@ -521,6 +545,16 @@ priv fn whole_table(dir: str) -> str needs { std.sys.Fs } {
     table(std.sys.Fs.read_text("$dir/findings.tsv") ?? "", std.sys.Fs.read_text("$dir/watched.tsv") ?? "", std.sys.Fs.read_text("$dir/gaps.tsv") ?? "")
 }
 
+/// When watched.tsv last had a line for `name`, ns; 0 without one. Whatever came after that nobody has vouched for.
+priv fn last_line_of(watched: str, name: str) -> i64 {
+    let at: i64 = 0
+    for line in watched.lines() {
+        let f = line.split("\t")
+        if f.len() == 6 && f[1] == name { at = try { std.time.parse_rfc3339(f[0])?.ns } catch { std.Malformed { .. } => at } }
+    }
+    at
+}
+
 priv fn end_all(move helpers: Vec<std.sys.IoChild>) needs { std.sys.Process } {
     for c in move helpers { std.sys.IoChild.abort(move c) }
 }
@@ -581,6 +615,16 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.
                 std.sys.Stdio.eprintln(HELP)
                 return 2
             }
+            if free_mb() < min_free {
+                std.sys.Stdio.eprintln("motion-judge: less than $min_free MB free, so it doesn't start")
+                return 75
+            }
+            std.sys.Fs.make_dir_all(dir)?
+            let before_us = std.sys.Fs.read_text("$dir/watched.tsv") ?? ""
+            for p in phones {
+                let last = last_line_of(before_us, p.name)
+                if last > 0 { note_gap(dir, last, stamp(std.sys.Clock.wall().ns), p.name, "down", 0)? }
+            }
             let helpers: Vec<std.sys.IoChild> = []
             defer end_all(move helpers)
             if std.os.linux() {
@@ -627,4 +671,22 @@ test "the table leads with what counts, and keeps uneven pace apart but visible"
     assert lines[9] == "1\t1\ttap id:x\tpop"
     assert lines[10] == "4\t2\tswipe\tuneven pace"
     assert lines.len() == 11
+}
+
+test "the first moments are starting, and only those" {
+    let s: u64 = 1_000_000_000
+    let all: Vec<Stretch> = []
+    assert starting(all, 5, 40, s)                        // not noticed yet
+    assert !starting(all, 5, 40, 3 * s)                   // that takes a second, not three
+    learn(mut all, "5 60 10000000000\n")
+    assert starting(all, 5, 40, s) && !starting(all, 5, 60, s)         // noticed with picture 60: what follows is a gap
+    assert starting(all, 6, 60, s)                        // another ring
+}
+
+test "the time a watcher was down is told" {
+    let day = "2026-01-01T00:0"
+    let watched = "${day}1:00Z\ta\t900\t0\t800\t0"
+    assert last_line_of(watched, "a") > 0 && last_line_of(watched, "b") == 0
+    let text = coverage(watched, "${day}1:00Z\t${day}2:00Z\ta\tdown\t0\n${day}2:00Z\t${day}2:01Z\ta\tstarting\t46\n")
+    assert text == "a: 900 pictures judged, none missed; 46 held back while starting; the watcher was DOWN 1 time(s), 60.0 s in all\n"
 }

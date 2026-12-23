@@ -152,7 +152,8 @@ motion-judge --watch --table watched
 - It writes numbers only: findings, how much was judged, and every gap. No picture is kept.
 - Such a simulator publishes every picture only while somebody waits for one, so watching costs it some work. While a file
   `switched-off/phone-1` exists, that phone is left alone.
-- A gap is never judged across, and the summary always names it: pictures missed, pictures held back, and rings that were gone.
+- A gap is never judged across, and the summary always names it: pictures missed, pictures held back, rings that were gone, and the time
+  the watcher itself was down. What the simulator holds back before it has noticed a new watcher is listed apart, as starting.
 - `freeze` is left out, because a simulator's timing is not a phone's.
 - The table leads with what counts on any machine: a part that jumps while the rest moves on, `flash` and `backtrack`. When the whole page
   leaps and the pictures around it came unevenly, it is listed last, as uneven pace: mostly a busy machine catching up. Much of it means
