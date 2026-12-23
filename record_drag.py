@@ -6,7 +6,7 @@ An example for agent-device (https://github.com/callstack/agent-device), with th
 the screen your own way and write the touch file yourself (README).
 
 Down at (X, Y0), through each height in turn (ms to get there, then held), then up. Writes OUT.mp4 and OUT.touch.json, where the
-finger was, for `motion_judge.py OUT.mp4 --touch OUT.touch.json`. AGENT_DEVICE is the agent-device command; X and Y are in points.
+finger was, for `motion-judge OUT.mp4 --touch OUT.touch.json`. AGENT_DEVICE is the agent-device command; X and Y are in points.
 Set WIDTH to the screen's width in points (default 440)."""
 import json, subprocess, sys, time
 if len(sys.argv) < 6: sys.exit(__doc__)

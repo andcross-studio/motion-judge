@@ -1,0 +1,153 @@
+/// A recording as grey pictures 375 wide, each with the time it was shown.
+namespace motion_judge
+
+/// The working width in points. A row is stored in `STRIDE` bytes, the last nine always 0, so it is whole SIMD vectors.
+pub const W: u64 = 375
+pub const STRIDE: u64 = 384
+/// The top of the screen (a phone's clock) is never judged.
+pub const TOP: u64 = 44
+
+/// The distinct pictures of a recording, when each was shown (ms), and when the last one read was shown.
+pub struct Film {
+    g: Vec<Vec<u8>>
+    at: Vec<f64>
+    h: u64
+    end: f64
+}
+
+pub fn Film.new(h: u64) -> Film { Film { g: [], at: [], h, end: 0.0 } }
+
+/// How many bytes of `a[from..to]` and `b[from..to]` differ by more than `by`. Both ends are multiples of 32.
+@overflow(wrap)
+pub fn count_over(a: [u8], b: [u8], from: u64, to: u64, by: u8) -> u64 {
+    let limit = std.simd.u8x32.splat(by)
+    let n: u64 = 0
+    let k = from
+    while k < to {
+        let x = std.simd.u8x32.load_slice(a, k)
+        let y = std.simd.u8x32.load_slice(b, k)
+        let d = std.simd.u8x32.sat_sub(x, y) | std.simd.u8x32.sat_sub(y, x)
+        n += (d > limit).bitmask().popcount().to_u64()
+        k += 32
+    }
+    n
+}
+
+/// Adds a picture shown at `ms`, unless it repeats the one before.
+pub fn Film.add(mut f: Film, picture: [u8], ms: f64) {
+    f.end = ms
+    let from = TOP * STRIDE
+    let to = f.h * STRIDE
+    if f.g.len() > 0 && to > from {
+        let differs = count_over(f.g[f.g.len() - 1].view_of(), picture, from, to, 12)
+        if differs.to_f64() / ((f.h - TOP) * W).to_f64() < 0.0004 { return }
+    }
+    let own: Vec<u8> = Vec.filled(to, 0)
+    let _ = std.slice.copy_bytes(mut own.view_of_mut(), picture[0..to])
+    f.g.push(move own)
+    f.at.push(ms)
+}
+
+/// Copies rows of `W` bytes into rows of `STRIDE`.
+pub fn widen_rows(tight: [u8], h: u64, mut wide: [u8]) {
+    for y in 0..h {
+        let _ = std.slice.copy_bytes(mut wide[y * STRIDE..y * STRIDE + W], tight[y * W..y * W + W])
+    }
+}
+
+/// Why a recording could not be read.
+pub enum ReadError { NoFfmpeg, Unreadable }
+
+/// The size in a picture's header ("P5\n375 815\n255\n") and the header's length, or `.None` until all of it has arrived.
+priv fn pgm_header(d: [u8]) -> Option<(u64, u64, u64)> {
+    let numbers: [u64; 3] = [0, 0, 0]
+    let which: u64 = 0
+    let at: u64 = 3
+    while at < d.len() {
+        let c = d[at]
+        at += 1
+        if c >= '0' && c <= '9' {
+            let digit: u8 = c - '0'
+            numbers[which] = numbers[which] * 10 + digit.to_u64()
+        } else {
+            which += 1
+            if which == 3 { return .Some((numbers[0], numbers[1], at)) }
+        }
+    }
+    .None
+}
+
+/// The times ffmpeg logged, in ms: one line "… pts:<µs> …" for each picture.
+priv fn shown_at(log: str) -> Vec<f64> {
+    let times: Vec<f64> = []
+    let d = std.bytes.of_str(log)
+    let bytes = d.view_of()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let from_line = at
+        let to_line = std.bytes.next_line(bytes, mut at)
+        let text = bytes[from_line..to_line]
+        let k = text.find(0, text.len(), b" pts:")
+        if k < text.len() && text.find(0, k, b"] frame:") < k {
+            let from = k + 5
+            let to = from
+            while to < text.len() && (text[to] == '-' || (text[to] >= '0' && text[to] <= '9')) { to += 1 }
+            let us = std.num.parse_i64(std.text.from_utf8_lossy(text[from..to])) ?? 0
+            times.push(us.to_f64() / 1000.0)
+        }
+    }
+    times
+}
+
+/// Reads a recording through ffmpeg, which decodes it, shrinks it (averaging areas) and makes it grey. Recordings space their
+/// frames unevenly, so ffmpeg must neither add nor drop one, and logs when each is shown.
+pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { ReadError } {
+    let filters = "settb=AVTB,metadata=mode=add:key=t:value=1,metadata=mode=print,scale=w=375:h=round(375*ih/iw):flags=area+accurate_rnd:out_range=pc,format=gray"
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = [
+        "-hide_banner", "-nostats", "-nostdin", "-loglevel", "info", "-threads", "$threads", "-filter_threads", "$threads", "-i", "file:$path", "-map", "0:v:0", "-vf",
+        filters, "-fps_mode", "passthrough", "-f", "image2pipe", "-c:v", "pgm", "-threads", "1", "pipe:1",
+    ]
+    let how = std.sys.SpawnOptions.piped()
+    how.stdin = .Null
+    let child = try { std.sys.spawn_io(cmd, how)? } catch { std.sys.IoError { .. } => fail .NoFfmpeg }
+    let film = Film.new(0)
+    let seen: u64 = 0
+    // Times come with the log, at the end. Until then a picture's number stands for its time.
+    let numbers: Vec<u64> = []
+    let data = std.bytes.Bytes.new()
+    let wide: Vec<u8> = []
+    let broken = false
+    loop {
+        let got = std.sys.IoChild.read_stdout_some(mut child, mut data) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { break }
+        let used: u64 = 0
+        loop {
+            let rest = data.view_of()[used..]
+            let .Some(head) = pgm_header(rest) else { break }
+            let (w, h, skip) = head
+            if w != W || (film.h != 0 && h != film.h) {
+                broken = true
+                break
+            }
+            if rest.len() < skip + w * h { break }
+            if film.h == 0 {
+                film.h = h
+                wide = Vec.filled(h * STRIDE, 0)
+            }
+            widen_rows(rest[skip..skip + w * h], h, mut wide.view_of_mut())
+            film.add(wide.view_of(), seen.to_f64())
+            seen += 1
+            used += skip + w * h
+        }
+        data.consume(used)
+        if broken { break }
+    }
+    let out = std.sys.IoChild.close(move child) catch { std.sys.IoError { .. } => fail .Unreadable }
+    if film.g.len() == 0 || broken { fail .Unreadable }
+    let times = shown_at(out.stderr)
+    if times.len() < seen { fail .Unreadable }
+    for k in 0..film.at.len() { film.at[k] = times[film.at[k].to_u64()] }
+    film.end = times[seen - 1]
+    film
+}

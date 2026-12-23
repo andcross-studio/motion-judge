@@ -1,0 +1,187 @@
+/// What the screen did against what the finger did.
+namespace motion_judge
+
+@derive(Copy)
+pub struct Sample { ms: f64, x: f64, y: f64 }
+
+/// A touch file: where the finger was. `width` is the screen's width in the units of `x` and `y`.
+pub struct Touch {
+    samples: Vec<Sample>
+    width: f64
+    began: f64
+    has_began: bool
+    exact: bool
+}
+
+pub struct FingerEvent {
+    ms: i64
+    to_ms: Option<i64>
+    kind: str
+    text: str
+    parts: u64
+}
+
+/// A JSON number, or `.None` where the field is missing or isn't one.
+priv fn number(c: std.json.Cursor, key: str) -> Option<f64> fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(v) { .Some(v.as_f64()?) } else { .None }
+}
+
+/// Reads a touch file. Its samples come back sorted, in points of a screen 375 wide, on the recording's clock.
+pub fn Touch.parse(text: str) -> Touch fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(bytes.view_of())
+    let width = number(c, "width")? ?? W.to_f64()
+    let began = number(c, "began_ms")?
+    let scale = W.to_f64() / width
+    let samples: Vec<Sample> = []
+    let list = c.field("samples")?
+    while list.next_elem()? is .Some(p) {
+        samples.push(Sample { ms: p.field("ms")?.as_f64()? + (began ?? 0.0), x: p.field("x")?.as_f64()? * scale, y: p.field("y")?.as_f64()? * scale })
+    }
+    samples.sort_by { a, b => if a.ms < b.ms { .Less } else if a.ms > b.ms { .Greater } else { .Equal } }
+    Touch { samples, width, began: began ?? 0.0, has_began: began.is_some(), exact: c.bool_or("exact", false)? }
+}
+
+/// The finger's place at `ms`, along straight lines between samples; it rests at both ends.
+pub fn Touch.x_at(t: Touch, ms: f64) -> f64 { between(t.samples.view_of(), ms).0 }
+pub fn Touch.y_at(t: Touch, ms: f64) -> f64 { between(t.samples.view_of(), ms).1 }
+
+priv fn between(s: [Sample], ms: f64) -> (f64, f64) {
+    let n = s.len()
+    if ms >= s[n - 1].ms { return (s[n - 1].x, s[n - 1].y) }
+    if ms < s[0].ms { return (s[0].x, s[0].y) }
+    let lo: u64 = 0
+    let hi = n - 1
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if s[mid].ms <= ms { lo = mid } else { hi = mid }
+    }
+    let part = (ms - s[lo].ms) / (s[hi].ms - s[lo].ms)
+    (s[lo].x + (s[hi].x - s[lo].x) * part, s[lo].y + (s[hi].y - s[lo].y) * part)
+}
+
+/// How fast a path moves at each step, averaged over seven of them.
+priv fn smooth(path: [f64]) -> Vec<f64> {
+    let d: Vec<f64> = []
+    for k in 1..path.len() { d.push((path[k] - path[k - 1]).abs()) }
+    let out: Vec<f64> = []
+    for k in 0..d.len() {
+        let sum: f64 = 0.0
+        for q in back(k, 3)..std.num.min(k + 4, d.len()) { sum += d[q] }
+        out.push(sum / 7.0)
+    }
+    out
+}
+
+priv fn back(k: u64, by: u64) -> u64 { if k > by { k - by } else { 0 } }
+
+/// A tap must change something, and soon.
+priv fn taps(tr: Tracks, at: [f64], s: [Sample], end: f64) -> Vec<FingerEvent> {
+    let ev: Vec<FingerEvent> = []
+    let first: Vec<u64> = []
+    for k in 0..s.len() {
+        if k == 0 || s[k].ms - s[k - 1].ms > 150.0 { first.push(k) }     // down and up 70 ms later are one tap
+    }
+    for k in 0..first.len() {
+        let tap = s[first[k]]
+        let until = if k + 1 < first.len() { s[first[k + 1]].ms } else { std.num.max(at[at.len() - 1], end) }
+        let answer: Option<f64> = .None
+        for t in 1..at.len() {
+            if answer.is_none() && tap.ms - 100.0 <= at[t] && at[t] <= until {
+                for r in tr.steps[t].raw {
+                    if r > 0.01 { answer = .Some(at[t]) }
+                }
+            }
+        }
+        if answer is .Some(ms) {
+            if ms - tap.ms > 700.0 {
+                ev.push(FingerEvent { ms: whole(tap.ms), to_ms: .Some(whole(ms)), kind: "slow", text: "a tap at y ${plain(tap.y)} was answered after ${plain(ms - tap.ms)} ms", parts: 0 })
+            }
+        } else {
+            ev.push(FingerEvent { ms: whole(tap.ms), to_ms: .None, kind: "ignored", text: "a tap at y ${plain(tap.y)} changed nothing", parts: 0 })
+        }
+    }
+    ev
+}
+
+/// The findings, and the shift (ms) that lines the finger's clock up with the recording's: the one within 1.5 s at which they agree best.
+pub fn follow(tr: Tracks, times: Vec<f64>, end: f64, touch: Touch) -> (Vec<FingerEvent>, f64) {
+    let at = times.view_of()
+    let n = at.len()
+    let s = touch.samples.view_of()
+    let last = s[s.len() - 1].ms
+    let travel: f64 = 0.0
+    for k in 1..s.len() { travel += (s[k].x - s[k - 1].x).abs() + (s[k].y - s[k - 1].y).abs() }
+    if travel < 10.0 { return (taps(tr, at, s, end), 0.0) }
+    let frame = 1000.0 / 60.0
+    // Where the page is at each picture, then at each 60th of a second: a picture stays until the next.
+    let path: Vec<f64> = []
+    let place: f64 = 0.0
+    for t in 0..n {
+        place += common_shift(tr.steps[t].sh, 0.5) * (if t == 0 { TICK } else { at[t] - at[t - 1] }) / TICK
+        path.push(place)
+    }
+    let stop = std.num.max(std.num.max(at[n - 1], end), last)
+    let grid: Vec<f64> = []
+    let screen: Vec<f64> = []
+    let shown: u64 = 0
+    while at[0] + grid.len().to_f64() * frame < stop {
+        let ms = at[0] + grid.len().to_f64() * frame
+        while shown + 1 < n && at[shown + 1] <= ms { shown += 1 }
+        grid.push(ms)
+        screen.push(path[shown])
+    }
+    let m = grid.len()
+    let moved: f64 = 0.0
+    for k in 1..m { moved += (screen[k] - screen[k - 1]).abs() }
+    let best: f64 = 0.0
+    let f: Vec<f64> = []
+    if moved > 5.0 {
+        let goal = smooth(screen.view_of())
+        let least: f64 = 0.0
+        for j in 0..181u64 {
+            let shift = -1500.0 + j.to_f64() * frame
+            if shift >= 1501.0 { break }
+            f.clear()
+            for ms in grid { f.push(touch.y_at(ms - shift)) }
+            let off: f64 = 0.0
+            let pace = smooth(f.view_of())
+            for k in 0..pace.len() { off += (pace[k] - goal[k]) * (pace[k] - goal[k]) }     // a bar keeps the finger's own speed
+            if j == 0 || off < least {
+                least = off
+                best = shift
+            }
+        }
+    }
+    f.clear()
+    for ms in grid { f.push(touch.y_at(ms - best)) }
+    let ev: Vec<FingerEvent> = []
+    let lift = last + std.num.min(best, 0.0)     // once let go a panel may spring back: that is not the wrong way
+    let k: u64 = 0
+    while k + 18 < m {                           // 300 ms at a time
+        let df = f[k + 18] - f[k]
+        let ds = screen[k + 18] - screen[k]
+        let when = whole(grid[k])
+        let until = grid[k + 18]
+        k += 9
+        if df.abs() < 24.0 { continue }
+        let kind = ""
+        let text = ""
+        if ds.abs() < 2.0 {
+            kind = "unmoved"
+            text = "the finger went ${signed(df)} pt in 300 ms and nothing moved"
+        } else if sign(df) != sign(ds) && ds.abs() > 6.0 && until <= lift {
+            kind = "wrong-way"
+            text = "the finger went ${signed(df)} pt, the screen ${signed(ds)} pt"
+        } else { continue }
+        let e = ev.len()
+        if e > 0 && ev[e - 1].kind == kind && when - (ev[e - 1].to_ms ?? 0) <= 200 {
+            ev[e - 1].to_ms = .Some(when + 300)
+            ev[e - 1].parts += 1
+        } else { ev.push(FingerEvent { ms: when, to_ms: .Some(when + 300), kind, text, parts: 1 }) }
+    }
+    if touch.has_began && touch.exact && best > 120.0 {
+        ev.push(FingerEvent { ms: whole(s[0].ms), to_ms: .None, kind: "late", text: "the screen follows ${plain(best)} ms behind the finger", parts: 0 })
+    }
+    (ev, best)
+}

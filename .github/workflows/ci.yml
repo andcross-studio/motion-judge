@@ -4,17 +4,45 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  selftest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, host: linux-x86_64}
+          - {os: macos-15, host: macos-arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - name: Install ffmpeg
+        run: if [ "$RUNNER_OS" = macOS ]; then brew install --quiet ffmpeg; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; fi
+      - name: Install Blood
+        run: |
+          version=$(cat .blood-version)
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          archive=blood-$version-${{ matrix.host }}.tar.gz
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - run: blood check && blood lint && blood test
+      - run: ./build.sh
+      - name: Planted faults
+        run: out/motion-judge --selftest
+      - name: Stored findings
+        run: |
+          blood build motion_judge.golden.main -o out/motion-judge-golden
+          out/motion-judge-golden expected "$RUNNER_TEMP/clips"
+      - name: Pack
+        run: tar czf motion-judge-${{ matrix.host }}.tar.gz LICENSE README.md -C out motion-judge
+      - uses: actions/upload-artifact@v7
         with:
-          enable-cache: false
-      - run: uv run motion_judge.py --selftest
+          name: motion-judge-${{ matrix.host }}
+          path: motion-judge-${{ matrix.host }}.tar.gz

@@ -1,0 +1,163 @@
+/// How far each band of the screen moved in each step, and how much changed that no movement explains.
+namespace motion_judge
+
+/// A band's height, and the furthest shift looked for in one frame.
+pub const BAND: u64 = 24
+pub const REACH: u64 = 72
+
+/// One step's bands: the shift (NaN where the band is too plain to tell), the unexplained and the raw change as shares of the band,
+/// and after how many frames (1 to 8) the band looks as it did before the step; 0 if it doesn't.
+pub struct Step {
+    sh: Vec<f64>
+    un: Vec<f64>
+    raw: Vec<f64>
+    back: Vec<u64>
+}
+
+/// The tracks of a whole film: `ys` is the top of each band.
+pub struct Tracks {
+    ys: Vec<u64>
+    steps: Vec<Step>
+}
+
+priv const SIZE: f64 = 9000.0          // BAND * W
+priv const NAN: f64 = 0.0 / 0.0
+
+/// The squared differences between a band of `a` and one of `b`, given up (`u64.MAX`) once they reach `limit`.
+@overflow(wrap)
+priv fn band_ssd(a: [u8], a0: u64, b: [u8], b0: u64, limit: u64) -> u64 {
+    let total: u64 = 0
+    let row: u64 = 0
+    while row < BAND {
+        let sum = std.simd.i32x8.splat(0)
+        for r in row..row + 4 {
+            let p = a0 + r * STRIDE
+            let q = b0 + r * STRIDE
+            let k: u64 = 0
+            while k < STRIDE {
+                let d = std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(a, p + k)) - std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(b, q + k))
+                sum = sum + std.simd.i16x16.madd(d, d)
+                k += 16
+            }
+        }
+        total += std.simd.i32x8.reduce_add(sum).to_u64()
+        if total >= limit { return std.u64.MAX }
+        row += 4
+    }
+    total
+}
+
+/// Is a band's standard deviation at least 6? In whole numbers: n·Σx² − (Σx)² ≥ 36·n².
+@overflow(wrap)
+priv fn has_detail(b: [u8], b0: u64) -> bool {
+    let ones = std.simd.i16x16.splat(1)
+    let sum = std.simd.i32x8.splat(0)
+    let squares = std.simd.i32x8.splat(0)
+    let k = b0
+    while k < b0 + BAND * STRIDE {
+        let x = std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(b, k))
+        sum = sum + std.simd.i16x16.madd(x, ones)
+        squares = squares + std.simd.i16x16.madd(x, x)
+        k += 16
+    }
+    let s = std.simd.i32x8.reduce_add(sum).to_u64()
+    let n = BAND * W
+    n * std.simd.i32x8.reduce_add(squares).to_u64() - s * s >= 36 * n * n
+}
+
+/// The bands of the step from picture `t - 1` to picture `t`.
+priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
+    let n = ys.len()
+    let out = Step { sh: Vec.filled(n, NAN), un: Vec.filled(n, 0.0), raw: Vec.filled(n, 0.0), back: Vec.filled(n, 0) }
+    if t == 0 { return out }
+    let a = g[t - 1].view_of()
+    let b = g[t].view_of()
+    if count_over(a, b, 0, h * STRIDE, 5) == 0 {
+        for i in 0..n { out.sh[i] = 0.0 }
+        return out
+    }
+    let hint: u64 = REACH                      // where the band above had moved: the first place to look
+    let m: [u64; 145] = [std.u64.MAX; 145]
+    for i in 0..n {
+        let y = ys[i]
+        let b0 = y * STRIDE
+        let raw = count_over(a, b, b0, b0 + BAND * STRIDE, 24).to_f64() / SIZE
+        out.raw[i] = raw
+        if raw > 0.12 {
+            for k in 1..9u64 {
+                if t + k >= g.len() { break }
+                if count_over(a, g[t + k].view_of(), b0, b0 + BAND * STRIDE, 24).to_f64() / SIZE < 0.02 {
+                    out.back[i] = k
+                    break
+                }
+            }
+        }
+        let detail = has_detail(b, b0)
+        if raw < 0.002 {
+            if detail { out.sh[i] = 0.0 }      // a blank band says nothing about movement
+            continue
+        }
+        if !detail { continue }                // turned blank: something slid over it
+        let y0 = if y > REACH { y - REACH } else { 0 }
+        let y1 = std.num.min(h, y + BAND + REACH)
+        let places = y1 - y0 - BAND + 1
+        let home = y - y0
+        // Only the best place, a second place as good (under 1.6 times the best plus 2) and home matter, so a place is given up as soon
+        // as it can be none of them. Looking near the likely shift first makes that soon.
+        let still = band_ssd(a, b0, b, b0, std.u64.MAX)
+        let best = still
+        for p in 0..places { m[p] = std.u64.MAX }
+        m[home] = still
+        let near = std.num.min(hint + y, REACH + y0 + places - 1)
+        let start = if near >= REACH + y0 { near - REACH - y0 } else { 0 }
+        for d in 0..places {
+            for side in 0..2u64 {
+                if side == 1 && d == 0 { continue }
+                if side == 0 && start + d >= places { continue }
+                if side == 1 && d > start { continue }
+                let p = if side == 0 { start + d } else { start - d }
+                if p == home { continue }
+                let limit = (best.to_f64() * 1.6 + 2.0 * SIZE).to_u64() + 1
+                let v = band_ssd(a, (y0 + p) * STRIDE, b, b0, limit)
+                m[p] = v
+                if v < best { best = v }
+            }
+        }
+        let k: u64 = 0
+        for p in 1..places {
+            if m[p] < m[k] { k = p }
+        }
+        if m[k].to_f64() > 0.6 * still.to_f64() {
+            k = home                           // no shift clearly better than none
+        } else {                               // lines of text look alike: a second place as good means we can't tell
+            let twin = false
+            for p in 0..places {
+                if p + 6 > k && p < k + 6 { continue }
+                if m[p] != std.u64.MAX && m[p].to_f64() < 1.6 * m[k].to_f64() + 2.0 * SIZE { twin = true }
+            }
+            if twin { continue }
+        }
+        let s0 = (y0 + k) * STRIDE
+        out.un[i] = count_over(a[s0..s0 + BAND * STRIDE], b[b0..b0 + BAND * STRIDE], 0, BAND * STRIDE, 40).to_f64() / SIZE
+        if out.un[i] < 0.06 { out.sh[i] = y.to_f64() - (y0 + k).to_f64() }
+        hint = REACH + y0 + k - y
+    }
+    out
+}
+
+/// Every step of a film, several at a time.
+pub fn tracks(f: Film) -> Tracks needs { std.tasks.Tasks } {
+    let ys: Vec<u64> = []
+    let y = TOP
+    while y + BAND < f.h {
+        ys.push(y)
+        y += BAND
+    }
+    let g = f.g.view_of()
+    let h = f.h
+    let bands = ys.view_of()
+    let numbers: Vec<u64> = Vec.with_capacity(g.len())
+    for t in 0..g.len() { numbers.push(t) }
+    let steps = std.tasks.par_map_dynamic(numbers.view_of(), 4, { t => step(g, t, h, bands) })
+    Tracks { ys, steps }
+}

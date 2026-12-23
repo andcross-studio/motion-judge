@@ -24,14 +24,14 @@ finger with the video by estimate, so the ring can be a few frames off: here it 
 
 ## Quick start
 
-You need [uv](https://docs.astral.sh/uv/). It fetches Python, OpenCV and NumPy the first time.
+You need [ffmpeg](https://ffmpeg.org) on the `PATH`. Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
+[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. Then:
 
 ```sh
-git clone https://github.com/andcross-studio/motion-judge
-cd motion-judge
-uv run examples/make_clips.py                              # draws two short clips, each with a planted fault
-uv run motion_judge.py flash.mp4
-uv run motion_judge.py drag.mp4 --touch drag.touch.json
+tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
+./motion-judge --examples clips                         # draws short clips, most with a planted fault
+./motion-judge clips/flash.mp4
+./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
 ```
 
 Then give it your own recording. You can name several videos at once, but only one with `--touch`.
@@ -64,7 +64,8 @@ With `--touch`:
 |---|---|
 | `wrong-way` | the finger went one way, the screen the other |
 | `unmoved` | the finger dragged 24 pt or more in 300 ms and nothing moved |
-| `ignored` | a tap changed nothing in 700 ms |
+| `slow` | a tap was answered only after more than 700 ms |
+| `ignored` | a tap changed nothing before the next one, or the end |
 | `late` | the screen follows more than 120 ms behind the finger (needs `exact`, below) |
 
 ## The touch file
@@ -105,7 +106,7 @@ app with agent-device first, then run this in the folder where you want the vide
 ```sh
 # from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; WIDTH is the screen's width in points
 WIDTH=402 python3 record_drag.py agent-device drag.mp4 200 600 300:900:300
-uv run motion_judge.py drag.mp4 --touch drag.touch.json
+motion-judge drag.mp4 --touch drag.touch.json
 ```
 
 ## In a script
@@ -113,7 +114,7 @@ uv run motion_judge.py drag.mp4 --touch drag.touch.json
 `--json` prints one JSON document instead of the lines:
 
 ```sh
-uv run motion_judge.py flash.mp4 --json
+motion-judge flash.mp4 --json
 ```
 
 ```json
@@ -127,7 +128,7 @@ in `finger`.
 |---|---|
 | 0 | clean |
 | 1 | findings |
-| 2 | a video or touch file could not be read, or the call was wrong |
+| 2 | a video or touch file could not be read, ffmpeg is missing, or the call was wrong |
 
 ## How it works
 
@@ -137,8 +138,22 @@ and measures what no shift explains. The findings are rules over those tracks: a
 far larger than its neighbours', in at least four bands at once. With `--touch`, it finds the time shift at which the
 finger and the screen agree best, then compares them 300 ms at a time.
 
-`uv run motion_judge.py --selftest` plants each fault except `late` in a drawn page and checks that it is found, and that
-a smooth scroll is not flagged.
+ffmpeg decodes the video, shrinks it and makes it grey. Everything else is [Blood](https://blood-lang.org), with no other
+dependency: [film.blood](src/film.blood) reads the pictures and when each was shown, [tracks.blood](src/tracks.blood) finds the
+shifts, [judge.blood](src/judge.blood) and [follow.blood](src/follow.blood) hold the rules, and [draw.blood](src/draw.blood)
+draws the pictures.
+
+## Building it
+
+It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs Clang 16 or newer. `./build.sh` makes
+`out/motion-judge`.
+
+## Tests
+
+- `motion-judge --selftest` plants each fault except `late` in a drawn page, checks that it is found, and that a smooth scroll and
+  a good drag are not flagged. It repeats the faults with every fifth picture missing, as a busy recorder leaves them.
+- [expected/](expected) holds the findings for the same clips from the Python and OpenCV version this one replaced. CI judges the
+  clips again, from video files, and compares: the same kind of finding, in the same band, within one frame.
 
 ## Limits
 

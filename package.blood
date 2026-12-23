@@ -1,0 +1,5 @@
+/// Reads every frame of a screen recording and says where the motion is janky. ffmpeg decodes; the rest is here.
+Package {
+    name: "motion_judge"
+    entry: "motion_judge.main"
+}

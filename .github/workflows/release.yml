@@ -1,0 +1,33 @@
+name: Release
+
+# A tag v1.2.3 builds and tests the program for each platform, then attaches the files and their checksums to a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: The program's version is the tag's
+        run: |
+          tar xzf files/motion-judge-linux-x86_64.tar.gz -C "$RUNNER_TEMP" motion-judge
+          test "$("$RUNNER_TEMP/motion-judge" --version)" = "motion-judge ${GITHUB_REF_NAME#v}"
+      - run: cd files && sha256sum *.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

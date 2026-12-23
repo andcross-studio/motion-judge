@@ -1,0 +1,63 @@
+/// A finished judgement as JSON.
+namespace motion_judge
+
+pub struct Report {
+    video: str
+    readable: bool
+    verdict: Verdict
+    finger: Option<Vec<FingerEvent>>
+}
+
+pub fn Report.findings(r: Report) -> u64 {
+    r.verdict.events.len() + (if r.finger is .Some(f) { f.len() } else { 0 })
+}
+
+pub fn Report.result(r: Report) -> str { if !r.readable { "unreadable" } else if r.findings() > 0 { "findings" } else { "clean" } }
+
+/// `x` with at most `places` decimals, and at least one: 3.0, 0.86.
+priv fn decimal(x: f64, places: u64) -> str {
+    let s = std.text.fmt_f64_fixed_ties_even(x, places)
+    let n = s.len()
+    while n > 2 && s.byte(n - 1) == '0' && s.byte(n - 2) != '.' { n -= 1 }
+    let cut: view str = s[0..n]
+    cut.to_owned()
+}
+
+priv fn quoted(mut out: std.bytes.Bytes, s: str) { std.json.push_str_with(mut out, s, std.json.PutStrOptions { escape_non_ascii: true }) }
+
+/// The report on one line, its fields in a fixed order.
+pub fn Report.json(r: Report) -> str {
+    let o = std.bytes.Bytes.new()
+    o.push_str("{\"video\": ")
+    quoted(mut o, r.video)
+    o.push_str(", \"result\": \"${r.result()}\"")
+    if r.readable {
+        let v = r.verdict
+        o.push_str(", \"frames\": ${v.frames}, \"seconds\": ${decimal(v.seconds, 1)}, \"moving_frames\": ${v.moving}, \"cuts_ms\": [")
+        for k in 0..v.cuts.len() { o.push_str("${if k > 0 { ", " } else { "" }}${v.cuts[k]}") }
+        o.push_str("], \"events\": [")
+        for k in 0..v.events.len() {
+            let e = v.events[k]
+            if k > 0 { o.push_str(", ") }
+            o.push_str("{\"frame\": ${e.frame}, \"ms\": ${e.ms}, \"kind\": \"${e.kind}\", \"size\": ${decimal(e.size, 2)}, \"y\": ${e.y}, \"text\": ")
+            quoted(mut o, e.text)
+            o.push_str(", \"bands\": ${e.bands}, \"bottom\": ${e.bottom}}")
+        }
+        o.push_str("]")
+        if r.finger is .Some(f) {
+            o.push_str(", \"finger\": [")
+            for k in 0..f.len() {
+                if k > 0 { o.push_str(", ") }
+                o.push_str("{\"ms\": ${f[k].ms}")
+                if f[k].to_ms is .Some(to) { o.push_str(", \"to_ms\": $to") }
+                o.push_str(", \"kind\": \"${f[k].kind}\", \"text\": ")
+                quoted(mut o, f[k].text)
+                if f[k].parts > 0 { o.push_str(", \"parts\": ${f[k].parts}") }
+                o.push_str("}")
+            }
+            o.push_str("]")
+        }
+    }
+    o.push_str("}")
+    o.to_str() ?? "{}"
+}
