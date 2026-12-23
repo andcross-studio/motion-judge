@@ -1,0 +1,290 @@
+/// Pictures made here, changed by a known amount: the tool must say exactly what was done, and nothing of a pair that is the same.
+namespace motion_judge.compare
+
+priv struct Sheet { w: u64, h: u64, paper: u32, px: Vec<u8> }
+
+priv const WIDE: u64 = 900
+priv const HIGH: u64 = 1200
+
+priv fn sheet(paper: u32) -> Sheet {
+    let px: Vec<u8> = Vec.with_capacity(WIDE * HIGH * 4)
+    for _ in 0..WIDE * HIGH { px.push_u32_le(paper | 0xff00_0000) }
+    Sheet { w: WIDE, h: HIGH, paper, px }
+}
+
+/// A rectangle whose edges may fall inside a pixel, which then takes its share of the colour. Two that meet inside one add up
+/// to exactly what they cover.
+priv fn paint(mut s: Sheet, r: Rect, colour: u32) {
+    for y in r.y0.floor().to_u64()..std.num.min(r.y1.ceil().to_u64(), s.h) {
+        for x in r.x0.floor().to_u64()..std.num.min(r.x1.ceil().to_u64(), s.w) {
+            let part = (r.x1.min(x.to_f64() + 1.0) - r.x0.max(x.to_f64())) * (r.y1.min(y.to_f64() + 1.0) - r.y0.max(y.to_f64()))
+            let i = (y * s.w + x) * 4
+            let was = std.bytes.load_u32_le(s.px, i)
+            let now: u32 = 0xff00_0000
+            for k in 0..3u32 {
+                let v = if part >= 1.0 { channel(colour, k).to_f64() } else { (channel(was, k).to_f64() + (channel(colour, k) - channel(s.paper, k)).to_f64() * part).clamp(0.0, 255.0) }
+                now |= v.round().to_u32() << (k * 8)
+            }
+            s.px.put_u32_le(i, now)
+        }
+    }
+}
+
+/// How a line is set. A letter is a stem and a foot, with the strokes its code asks for.
+@derive(Copy)
+priv struct Set { x: f64, y: f64, size: f64 = 1.0, spacing: f64 = 0.0, colour: u32 = 0x101010 }
+
+priv fn letter(mut s: Sheet, x: f64, foot: f64, code: u64, size: f64, colour: u32) -> f64 {
+    let wide = (14.0 + (code % 5).to_f64() * 3.0) * size
+    let tall = (if code % 3 == 0 { 42.0 } else { 30.0 }) * size
+    let pen = 5.0 * size
+    paint(mut s, Rect { x0: x, y0: foot - tall, x1: x + pen, y1: foot }, colour)
+    paint(mut s, Rect { x0: x + pen, y0: foot - pen, x1: x + wide, y1: foot }, colour)
+    if code % 2 == 0 { paint(mut s, Rect { x0: x + wide - pen, y0: foot - 30.0 * size, x1: x + wide, y1: foot - pen }, colour) }
+    if code % 7 < 3 { paint(mut s, Rect { x0: x + pen, y0: foot - 20.0 * size, x1: x + wide - pen, y1: foot - 15.0 * size }, colour) }
+    wide
+}
+
+/// Words made from their numbers, so the same numbers are the same words.
+priv fn line(mut s: Sheet, words: [u64], at: Set) {
+    let x = at.x
+    for w in words {
+        let code = w * 2654435761
+        for i in 0..3 + w % 5 {
+            x += letter(mut s, x, at.y, (code >> (i * 5)) % 210, at.size, at.colour) + 6.0 * at.size + at.spacing
+        }
+        x += 14.0 * at.size
+    }
+}
+
+priv fn words(n: u64) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for i in 0..3 + n % 3 { v.push(n * 11 + i * 3 + 1) }
+    v
+}
+
+/// `n` lines a hundred pixels apart, from the first at 100.
+priv fn page_of(mut s: Sheet, n: u64, ink: u32) { for i in 0..n { line(mut s, words(i), Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64(), colour: ink }) } }
+
+priv fn diff(a: Sheet, b: Sheet, o: Options) -> Report { compare(read(a.px, a.w, a.h, 3.0), read(b.px, b.w, b.h, 3.0), o) }
+
+priv fn close(x: f64, want: f64, by: f64) -> bool { (x - want).abs() <= by }
+
+priv fn both(paper: u32, ink: u32, n: u64) -> (Sheet, Sheet) {
+    let a = sheet(paper)
+    page_of(mut a, n, ink)
+    (a.clone(), a)
+}
+
+test "a pair that is the same has nothing to report, on light and on dark" {
+    for dark in 0..2u64 {
+        let (paper, ink) = if dark == 1 { (0x000000u32, 0xf0f0f0u32) } else { (0xffffffu32, 0x101010u32) }
+        let (a, b) = both(paper, ink, 8)
+        paint(mut a, Rect { x0: 60.0, y0: 900.0, x1: 700.0, y1: 1000.0 }, 0x3366cc)
+        paint(mut b, Rect { x0: 60.0, y0: 900.0, x1: 700.0, y1: 1000.0 }, 0x3366cc)
+        let r = diff(a, b, Options {})
+        assert r.differences.is_empty() && r.causes.is_empty() && r.out_of_view.is_empty()
+        assert r.matched == 9 && r.scroll_px == 0.0
+    }
+}
+
+test "a line moved by part of a pixel is that line and that much, on light and on dark" {
+    for dark in 0..2u64 {
+        let (paper, ink) = if dark == 1 { (0x000000u32, 0xf0f0f0u32) } else { (0xffffffu32, 0x101010u32) }
+        let a = sheet(paper)
+        let b = sheet(paper)
+        for i in 0..8u64 {
+            let at = Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64(), colour: ink }
+            line(mut a, words(i), at)
+            line(mut b, words(i), if i == 3 { Set { x: 62.25, y: 401.5, colour: ink } } else { at })
+        }
+        let r = diff(a, b, Options {})
+        assert r.differences.len() == 1
+        let d = r.differences[0]
+        assert d.kind == "moved" && d.what == "line"
+        assert close(d.dx, 2.25, 0.03) && close(d.dy, 1.5, 0.03)
+        // a height comes from the spread of the ink, which half a pixel's shift changes by up to 0.08 px at this size
+        assert close(d.dw, 0.0, 0.05) && close(d.dh, 0.0, 0.1)
+        assert (d.first ?? Place { px: [], pt: [] }).px[3] == 400.0
+    }
+}
+
+test "lines set 2% too large share one cause, with the size" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    for i in 0..8u64 {
+        let at = Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() }
+        line(mut a, words(i), at)
+        line(mut b, words(i), Set { size: 1.02, ..at })
+    }
+    let r = diff(a, b, Options {})
+    assert r.causes.len() == 1
+    let c = r.causes[0]
+    assert c.kind == "scale" && c.count == 8 && c.records.len() == r.differences.len()
+    assert close(c.scale ?? 0.0, 1.02, 0.0004) && close(c.glyph_scale ?? 0.0, 1.02, 0.003)
+}
+
+test "a tenth of a pixel between letters is letter spacing, not size" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    for i in 0..8u64 {
+        let at = Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() }
+        line(mut a, words(i), at)
+        line(mut b, words(i), Set { spacing: 0.1, ..at })
+    }
+    let r = diff(a, b, Options {})
+    assert r.causes.len() == 1
+    let c = r.causes[0]
+    assert c.kind == "letter_spacing" && c.count == 8
+    assert close((c.letter_spacing_pt ?? 0.0) * 3.0, 0.1, 0.005) && close(c.glyph_scale ?? 0.0, 1.0, 0.001)
+}
+
+test "a box scaled by a known amount is resized by that amount" {
+    let (a, b) = both(0xffffff, 0x101010, 4)
+    paint(mut a, Rect { x0: 100.0, y0: 600.0, x1: 500.0, y1: 800.0 }, 0x3366cc)
+    paint(mut b, Rect { x0: 100.0, y0: 600.0, x1: 510.0, y1: 805.0 }, 0x3366cc)
+    let r = diff(a, b, Options {})
+    assert r.differences.len() == 1
+    let d = r.differences[0]
+    assert d.kind == "resized" && d.what == "box"
+    assert close(d.dw, 10.0, 0.02) && close(d.dh, 5.0, 0.02) && close(d.dx, 0.0, 0.02) && close(d.dy, 0.0, 0.02)
+}
+
+test "a changed colour is one record with both colours" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    for i in 0..6u64 {
+        let at = Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() }
+        line(mut a, words(i), at)
+        line(mut b, words(i), if i == 2 { Set { colour: 0x2040c0, ..at } } else { at })
+    }
+    let r = diff(a, b, Options {})
+    assert r.differences.len() == 1 && r.differences[0].kind == "colour"
+    // the bytes lie red first
+    assert (r.differences[0].first_colour ?? "") == "#101010" && (r.differences[0].second_colour ?? "") == "#c04020"
+}
+
+test "a missing line is one record, whether or not the rest moves up" {
+    for close_up in 0..2u64 {
+        let a = sheet(0xffffff)
+        let b = sheet(0xffffff)
+        page_of(mut a, 9, 0x101010)
+        for i in 0..9u64 {
+            if i == 4 { continue }
+            let up: f64 = if close_up == 1 && i > 4 { 100.0 } else { 0.0 }
+            line(mut b, words(i), Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() - up })
+        }
+        let r = diff(a, b, Options {})
+        assert r.differences.len() == 1 && r.causes.is_empty() && r.matched == 8
+        assert r.differences[0].kind == "missing" && r.differences[0].what == "line"
+    }
+}
+
+test "an extra picture in the middle is one record, and nothing under it" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    page_of(mut a, 8, 0x101010)
+    for i in 0..8u64 { line(mut b, words(i), Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() + (if i > 3 { 260.0 } else { 0.0 }) }) }
+    paint(mut b, Rect { x0: 60.0, y0: 440.0, x1: 760.0, y1: 640.0 }, 0x88aa66)
+    // with something in it
+    paint(mut b, Rect { x0: 200.0, y0: 500.0, x1: 215.0, y1: 600.0 }, 0x000000)
+    let r = diff(a, b, Options {})
+    assert r.differences.len() == 1 && r.causes.is_empty() && r.matched == 8
+    let d = r.differences[0]
+    assert d.kind == "extra" && d.what == "box" && (d.second ?? Place { px: [], pt: [] }).px == [60.0, 440.0, 760.0, 640.0]
+}
+
+test "a gap 3 px too tall is said once, for everything under it" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    page_of(mut a, 9, 0x101010)
+    for i in 0..9u64 { line(mut b, words(i), Set { x: 60.0, y: 100.0 + 100.0 * i.to_f64() + (if i > 3 { 3.0 } else { 0.0 }) }) }
+    let r = diff(a, b, Options {})
+    assert r.differences.len() == 1 && r.differences[0].kind == "spacing" && close(r.differences[0].dy, 3.0, 0.02)
+    assert r.causes.len() == 1 && r.causes[0].kind == "shift_below" && r.causes[0].count == 5
+    assert close(r.causes[0].offset_y_pt ?? 0.0, 1.0, 0.01)
+}
+
+test "lines a little too far apart are a line pitch" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    page_of(mut a, 9, 0x101010)
+    for i in 0..9u64 { line(mut b, words(i), Set { x: 60.0, y: 100.0 + 100.6 * i.to_f64() }) }
+    let r = diff(a, b, Options {})
+    assert r.causes.len() == 1 && r.causes[0].kind == "line_pitch" && r.differences.len() == 1
+    assert close((r.causes[0].line_pitch_pt ?? 0.0) * 3.0, 0.6, 0.02)
+}
+
+test "a page scrolled by part of a pixel is only scrolled" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    page_of(mut a, 9, 0x101010)
+    for i in 0..9u64 { line(mut b, words(i), Set { x: 60.0, y: 223.25 + 100.0 * i.to_f64() }) }
+    let r = diff(a, b, Options {})
+    assert r.differences.is_empty() && close(r.scroll_px, 123.25, 0.02)
+}
+
+test "the same words broken elsewhere are wrapped differently, once" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    let all: Vec<u64> = [21, 34, 47, 52, 66, 73, 88, 91]
+    for i in 0..3u64 { for k in 0..2u64 {
+        let y = 100.0 + 100.0 * (if i == 2 { 5 } else { i }).to_f64()
+        if k == 0 { line(mut a, words(i), Set { x: 60.0, y }) } else { line(mut b, words(i), Set { x: 60.0, y }) }
+    } }
+    line(mut a, all.view_of()[0..3], Set { x: 60.0, y: 300.0 })
+    line(mut a, all.view_of()[3..6], Set { x: 60.0, y: 400.0 })
+    line(mut a, all.view_of()[6..8], Set { x: 60.0, y: 500.0 })
+    line(mut b, all.view_of()[0..4], Set { x: 60.0, y: 300.0 })
+    line(mut b, all.view_of()[4..8], Set { x: 60.0, y: 400.0 })
+    let r = diff(a, b, Options {})
+    assert r.differences.len() == 1 && r.differences[0].kind == "wrapped"
+}
+
+test "what is ignored, or outside the region, isn't reported" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    page_of(mut a, 9, 0x101010)
+    for i in 0..9u64 { line(mut b, words(i), Set { x: if i == 6 { 70.0 } else { 60.0 }, y: 100.0 + 100.0 * i.to_f64() }) }
+    let there = Rect { x0: 0.0, y0: 640.0, x1: 900.0, y1: 720.0 }
+    assert diff(a, b, Options {}).differences.len() == 1
+    assert diff(a, b, Options { ignore: [there] }).differences.is_empty()
+    assert diff(a, b, Options { only: .Some(there) }).differences.len() == 1
+    assert diff(a, b, Options { only: .Some(Rect { x0: 0.0, y0: 0.0, x1: 900.0, y1: 500.0 }) }).differences.is_empty()
+}
+
+priv fn in_place(a: Sheet, b: Sheet, r: Rect, dx: i64, dy: i64) -> Report {
+    compare_in_place(a.px, a.w, a.h, b.px, b.w, b.h, r, dx, dy, 8, Options {}) ?? compare(read(a.px, a.w, a.h, 3.0), read(b.px, b.w, b.h, 3.0), Options {})
+}
+
+test "in place, only what changed inside the rectangle is a blob, with its box, pixels and colours" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    line(mut a, words(1), Set { x: 60.0, y: 200.0 })
+    // the second 5 px right and 40 up
+    line(mut b, words(1), Set { x: 65.0, y: 160.0 })
+    paint(mut b, Rect { x0: 705.0, y0: 130.0, x1: 725.0, y1: 140.0 }, 0x2040c0)
+    paint(mut b, Rect { x0: 705.0, y0: 800.0, x1: 725.0, y1: 810.0 }, 0x2040c0)
+    let bar = Rect { x0: 40.0, y0: 140.0, x1: 860.0, y1: 220.0 }
+    let r = in_place(a, b, bar, 5, 0 - 40)
+    assert r.mode == "in_place" && r.differences.len() == 1 && r.causes.is_empty()
+    let d = r.differences[0]
+    assert d.kind == "pixels" && (d.pixels ?? 0) == 200
+    assert (d.first ?? Place { px: [], pt: [] }).px == [700.0, 170.0, 720.0, 180.0]
+    assert (d.second ?? Place { px: [], pt: [] }).px == [705.0, 130.0, 725.0, 140.0]
+    assert (d.first_colour ?? "") == "#ffffff" && (d.second_colour ?? "") == "#c04020"
+    // and the same thing on both sides is nothing
+    assert in_place(a, a, bar, 0, 0).differences.is_empty()
+    // off the picture there is nothing to compare
+    assert compare_in_place(a.px, a.w, a.h, b.px, b.w, b.h, bar, 100, 0, 8, Options {}).is_none()
+}
+
+test "in place, a bar that sits 2 px right and 1 up says so" {
+    let a = sheet(0xffffff)
+    let b = sheet(0xffffff)
+    line(mut a, words(1), Set { x: 60.0, y: 200.0 })
+    line(mut b, words(1), Set { x: 62.0, y: 199.0 })
+    let r = in_place(a, b, Rect { x0: 40.0, y0: 140.0, x1: 860.0, y1: 220.0 }, 0, 0)
+    assert r.causes.len() == 1 && r.causes[0].kind == "offset"
+    assert close(r.causes[0].offset_x_pt ?? 0.0, 0.667, 0.001) && close(r.causes[0].offset_y_pt ?? 0.0, 0.0 - 0.333, 0.001)
+}

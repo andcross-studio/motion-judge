@@ -1,4 +1,4 @@
-/// motion-judge: is the motion in this screen recording smooth?
+/// motion-judge: is the motion in this screen recording smooth? And what differs between these two pictures of a page?
 namespace motion_judge
 
 const VERSION: str = "2.1.0"
@@ -27,7 +27,9 @@ const HELP: str = """
     --json prints one JSON document instead of the lines. Exit 0: clean; 1: findings; 2: a video or touch file could not be read, or
     the call was wrong. Findings are advice: some are false alarms (README).
 
-    motion-judge --examples DIR  draws short clips, most with a planted fault, to try it on
+    motion-judge compare FIRST.png SECOND.png  says what differs between two pictures of a page (compare --help)
+    motion-judge record OUT.mp4 X Y0 Y1…       makes and records one drag on an iOS simulator (record --help)
+    motion-judge --examples DIR  draws short clips, most with a planted fault, and two pages to compare, to try it on
     motion-judge --selftest      plants known faults and checks each is found; with a folder of stored findings, compares with those
     motion-judge --watch          judges a simulator's screen while it is used (--watch alone says how)
     motion-judge --version
@@ -37,6 +39,12 @@ const HELP: str = """
 pub struct Trouble { why: str }
 
 priv fn trouble(e: std.sys.IoError) -> Trouble { Trouble { why: "${e}" } }
+
+/// A number from the command line.
+pub fn number_in(s: str) -> f64 fails { Trouble } {
+    let x = std.num.parse_f64(s) catch { std.Malformed { .. } => fail Trouble { why: "not a number: $s" } }
+    if x.is_finite() { x } else { fail Trouble { why: "not a number: $s" } }
+}
 
 /// Judges a film already read. The last value is the shift between the finger's clock and the recording's.
 pub fn weigh(f: Film, touch: Option<Touch>) -> (Verdict, Option<Vec<FingerEvent>>, Vec<Note>, f64) needs { std.tasks.Tasks } {
@@ -145,13 +153,19 @@ pub fn main() -> u8 {
             } else if args.len() == 2 && args[0] == "--examples" {
                 try {
                     std.sys.Fs.make_dir_all(args[1])?
+                    for name in ["first", "second"] {
+                        std.sys.Fs.write("${args[1]}/$name.png", motion_judge.compare.example(name == "second").png())?
+                        out.push("wrote ${args[1]}/$name.png\n")
+                    }
                     for c in clips() {
                         c.save(args[1])?
                         out.push("wrote ${args[1]}/${c.name}.mp4\n")
                     }
                 } catch { e => fail trouble(e) }
                 0
-            } else if args.len() > 0 && args[0] == "--watch" {
+            } else if args.len() > 0 && args[0] == "compare" { motion_judge.compare.command(args.slice(1, args.len()), mut out)? }
+            else if args.len() > 0 && args[0] == "record" { motion_judge.record.command(args.slice(1, args.len()), mut out)? }
+            else if args.len() > 0 && args[0] == "--watch" {
                 motion_judge.live.command(args.slice(1, args.len()))
             } else if args.len() == 5 && args[0] == "--seen" {
                 let findings = std.sys.Fs.read_text("${args[2]}/findings.tsv") ?? ""

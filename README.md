@@ -2,13 +2,19 @@
 
 ![motion-judge finds vertical jank in screen recordings. Written in the Blood programming language. Four frames of a page scrolling: in the middle two, the bar is blank for 50 ms.](art/motion-judge.png)
 
-Reads every frame of a screen recording and says where an animation or a drag is janky, and when. It is plain code, with
-no AI model: the same video gives the same answer every time.
+Two checks for what an app or a page looks like:
 
-If you also give it the finger's path, it says whether the screen did what the finger asked.
+- **`motion-judge film.mp4`** reads every frame of a screen recording and says where an animation or a drag is janky, and when. Give it
+  the finger's path too, and it says whether the screen did what the finger asked.
+- **`motion-judge compare first.png second.png`** compares two pictures of the same page and says what moved, changed or is missing, by
+  how much, and what the differences share.
 
-It works on a recording from anything: iOS, Android, web or desktop. It judges **vertical** movement only (see
-[Limits](#limits)).
+Written in [Blood](https://blood-lang.org). It is plain code, with no AI model: the same input gives the same answer every time.
+
+It works on recordings and pictures from anything: iOS, Android, web or desktop. In recordings it judges **vertical** movement only (see
+[What it can't tell](#what-it-cant-tell)).
+
+## A flash in a recording
 
 ![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
 
@@ -21,27 +27,45 @@ FINDINGS flash.mp4: 77 frames, 59 moving, 1 finding(s)
 
 It also draws the picture above, with the frames around each finding. (Cropped here: this is the lower half.)
 
+## Two pictures of a page
+
+![A page with three numbered boxes, and the second page beside it: a line in red and cyan, a red word, and a button in two colours.](examples/compare.png)
+
+On the second page one line stands 2 pt further right, a word is missing and the button has another colour. The tool says:
+
+```
+3 difference(s), 2 of them high, 0 shared cause(s); 11 marks matched
+  #1  medium moved line  first 60,335 316x37  second 66,335 316x37  dx +6 dy 0 dw 0 dh 0
+  #2  high missing part of a line  first 465,515 116x37  second -
+  #3  high colour box  first 60,780 1005x150  second 60,780 1005x150  #285ac8 -> #1e8c5a
+```
+
+It also draws the picture above. On the left the pages lie over each other: ink only the first has is red, ink only the second has is
+cyan, and what agrees is grey (so a changed colour is murky there). On the right is the second page.
+
 ## Quick start
 
-You need [ffmpeg](https://ffmpeg.org) on the `PATH`. Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
-[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. Then:
+Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
+[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. For recordings
+you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. Then:
 
 ```sh
 tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
-./motion-judge --examples clips                         # draws short clips, most with a planted fault
+./motion-judge --examples clips                         # draws short clips and two pages, with planted faults
 ./motion-judge clips/flash.mp4
 ./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
+./motion-judge compare clips/first.png clips/second.png --picture clips/compared.png
 ```
 
-Then give it your own recording. You can name several videos at once, but only one with `--touch`.
+Then give it your own recording, or your own two pictures. You can name several videos at once, but only one with `--touch`.
 
-Beside each video it writes:
+Beside each video it writes these. `compare` writes only the files you name.
 
 - `VIDEO.motion.json`: the findings
 - `VIDEO.motion.png`: the frames around up to eight findings, when there are any from the first table below
 - `VIDEO.finger.png`: the drag in ten pictures, with `--touch`
 
-## What it finds
+## What it finds in a recording
 
 From the video alone:
 
@@ -112,19 +136,55 @@ Use one file for one drag.
 On a phone, use its own screen recorder. On a desktop or for a web page, use any screen recorder, cropped to the window.
 None of them records the finger's path, so either run without `--touch` or have your test script write the touch file.
 
-[record_drag.py](record_drag.py) is an example for iOS simulators. It uses
-[agent-device](https://github.com/callstack/agent-device) to make one drag, record it and write the touch file. Open your
-app with agent-device first, then run this in the folder where you want the video:
+For iOS simulators, `motion-judge record` makes one drag, records it and writes the touch file. It uses
+[agent-device](https://github.com/callstack/agent-device); open your app with that first.
 
 ```sh
-# from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; WIDTH is the screen's width in points
-WIDTH=402 python3 record_drag.py agent-device drag.mp4 200 600 300:900:300
+# from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; the screen is 402 points wide
+motion-judge record drag.mp4 200 600 300:900:300 --width 402
 motion-judge drag.mp4 --touch drag.touch.json
 ```
 
+## Comparing two pictures
+
+```sh
+motion-judge compare first.png second.png [options]
+```
+
+The first picture is how it should be, or how it was; the second is what you are checking. Both must be equally wide. Every number is the
+second less the first, in pixels: `dx` + is further right, `dy` + further down.
+
+| Option | Does |
+|---|---|
+| `--region X0,Y0,X1,Y1` | reports only what lies in this box |
+| `--ignore X0,Y0,X1,Y1` | leaves this box out, a clock say; may be given more than once |
+| `--scale N` | pixels in a point: 3 or 2 on a phone, 1 on a plain desktop screen. The default is 3, so **set it** for anything else |
+| `--tolerance PX` | how far off counts as a difference; 0.5 if left out |
+| `--picture FILE.png` | draws the pages over each other, and the second beside them, with each difference boxed and numbered |
+| `--json FILE` | writes the differences as JSON |
+| `--time` | says how long it took |
+
+It finds the flat grounds on each page, and the ink on them: letters, words, lines, rows of dots, hairlines, boxes and pictures. It matches
+lines in order by the shapes of their words, so a paragraph only one page has is one difference, and what lies below still matches. A page
+that is only scrolled is the same page.
+
+| Difference | Means |
+|---|---|
+| `missing`, `extra` | only the first, or only the second, has it |
+| `moved`, `resized` | it is somewhere else, or another size |
+| `colour`, `weight` | it has another colour, or thicker or thinner strokes |
+| `wrapped` | the same words break into lines elsewhere |
+| `spacing` | a gap between lines is taller or shorter |
+
+What many differences share is said once, as a **cause**, with the number that fixes it: all lines 2% too wide (`scale`), a tenth of a pixel
+more between letters (`letter_spacing`), everything below a gap 3 px low (`shift_below`).
+
+**`--in-place X0,Y0,X1,Y1`** compares one box pixel for pixel instead, for something that stands still, such as a toolbar. `--offset DX,DY`
+says where that box lies in the second picture, and `--levels N` how far apart two colours may be in any channel (8).
+
 ## In a script
 
-`--json` prints one JSON document instead of the lines:
+For recordings, `--json` prints one JSON document instead of the lines:
 
 ```sh
 motion-judge flash.mp4 --json
@@ -137,11 +197,22 @@ motion-judge flash.mp4 --json
 `result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
 in `finger`, and notes in `notes`: `{"ms": 1300, "kind": "sprang-back", "left_at": 336, "rest_at": 600, "text": "…"}`.
 
+`compare --json FILE` writes a file, because the lines are still printed. Its schema is `motion-judge-compare/1`:
+
+- `differences`: each with `n` (its number in the picture), `kind`, `what`, `severity` (`high`, `medium` or `low`), where it is in the
+  `first` and the `second` (`px` and `pt`, each x0, y0, x1, y1; or null), `dx`, `dy`, `dw`, `dh`, `first_colour`, `second_colour`, `pixels`
+  (only in place), `cause` (its number, or null) and `note`
+- `causes`: each with `n`, `kind`, `text`, `count`, `records` (the differences it explains), and the numbers to mend it with
+- `scroll_px` and `shifts`: how much further down the second page stands, as a whole and from each row on
+- `out_of_view`: what only one picture shows because the other is scrolled past it. Not a difference
+
+Both have the same exit codes:
+
 | Exit code | Means |
 |---|---|
-| 0 | clean |
-| 1 | findings |
-| 2 | a video or touch file could not be read, ffmpeg is missing, or the call was wrong |
+| 0 | clean, or no difference |
+| 1 | findings, or differences |
+| 2 | a video, picture or touch file could not be read, ffmpeg is missing, or the call was wrong |
 
 ## Watching simulators live
 
@@ -171,10 +242,13 @@ and measures what no shift explains. The findings are rules over those tracks: a
 far larger than its neighbours', in at least four bands at once. With `--touch`, it finds the time shift at which the
 finger and the screen agree best, then compares them 300 ms at a time.
 
-ffmpeg decodes the video, shrinks it and makes it grey. Everything else is [Blood](https://blood-lang.org), with no other
-dependency: [film.blood](src/film.blood) reads the pictures and when each was shown, [tracks.blood](src/tracks.blood) finds the
+ffmpeg decodes the video, shrinks it and makes it grey. Everything else is [Blood](https://blood-lang.org): [film.blood](src/film.blood) reads the pictures and when each was shown, [tracks.blood](src/tracks.blood) finds the
 shifts, [judge.blood](src/judge.blood) and [follow.blood](src/follow.blood) hold the rules, and [draw.blood](src/draw.blood)
 draws the pictures.
+
+`compare` reads its pictures with Blood's own `image` package, the one package it uses. [marks.blood](src/compare/marks.blood) finds what
+stands on a page, [align.blood](src/compare/align.blood) matches the two, [report.blood](src/compare/report.blood) measures each pair and
+finds the causes, and [place.blood](src/compare/place.blood) compares in place. A letter's place is the centre of its ink.
 
 ## Coming from the Python version
 
@@ -182,20 +256,8 @@ The command line, exit codes and files are the same. Reported times are one fram
 
 ## Building it
 
-It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs Clang 16 or newer. `./build.sh` makes
-`out/motion-judge`.
-
-## Speed
-
-Whole runs, from the video file to the written pictures, on 2 cores of an AMD Ryzen 9 7940HS that was also doing other work:
-
-| Recording | Python and OpenCV version | This program | ffmpeg decoding alone |
-|---|---|---|---|
-| 6.5 s, 660 × 1434, a panel dragged by a finger | 13.8 s | 0.36 s | 0.17 s |
-| 87 s, 1124 × 2436, mostly standing still | 50 s | 16 s | 11 s |
-
-The first row is the best of five runs, the second a single run on a busier machine. Most of the time left is ffmpeg's: when much
-moves, the old version spent nearly all of its time looking for shifts, which is now the small part.
+It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs Clang 16 or newer. `./build.sh` fetches the `image`
+package and makes `out/motion-judge`.
 
 ## Tests
 
@@ -206,7 +268,13 @@ moves, the old version spent nearly all of its time looking for shifts, which is
   for every change, and on macOS only for a release. So a green check on a pull request says nothing about macOS: run it on a Mac before
   merging what could differ there.
 
-## Limits
+- `blood test` changes drawn pages by a known amount and checks that `compare` says exactly that, and nothing of a pair that is the same.
+- `tests/compare.sh` runs `compare` on the two example pages, and `record` against a stand-in for agent-device: we have not yet run this
+  version of `record` on a simulator.
+
+## What it can't tell
+
+In a recording:
 
 - **A finding is a lead, not a gate.** Look at the pictures before you act on one. The only count so far is small: 8
   findings in 148 s of ordinary use on a phone. Two were real, two were false (a sheet sliding past) and four are
@@ -221,6 +289,18 @@ moves, the old version spent nearly all of its time looking for shifts, which is
 - It looks at brightness only, not colour, and ignores the top 44 pt (a phone's clock).
 - Its numbers come from phone recordings of one app and from drawn pages. We have not measured it on Android, web or
   desktop recordings.
+
+In two pictures:
+
+- **It doesn't read.** Two words of the same shape are the same word to it.
+- **It doesn't know which is right,** or whether a difference was meant.
+- **A word missing from the middle of a line,** with its gap left open, is two differences: the end of that line is missing, and a new one is extra.
+- **Letters up to a pixel off** in a line that is right as a whole are one difference for the line: programs often put letters on whole pixels.
+- **Very faint ink is missed:** less than about 12 levels a channel from what is behind it.
+- **Photographs and what shows through a blur** are not understood, only seen as marks. Leave them out with `--ignore`, or compare them
+  `--in-place`.
+- **A wrong `--scale`** makes it take letters for boxes, or miss small ones.
+- Both pictures must be equally wide: it does not compare a phone with a tablet.
 
 ## See also
 

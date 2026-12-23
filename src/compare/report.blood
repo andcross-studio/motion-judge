@@ -1,0 +1,833 @@
+/// What differs, one record each, and what several of them share.
+namespace motion_judge.compare
+
+pub struct Options {
+    /// pixels off before it counts
+    pub tolerance: f64 = 0.5
+    /// pixels in a point
+    pub scale: f64 = 3.0
+    /// the part of the first picture to report on
+    pub only: Option<Rect> = .None
+    /// parts of it to leave out
+    pub ignore: Vec<Rect> = []
+}
+
+@derive(std.Json)
+pub struct Place { pub px: Vec<f64>, pub pt: Vec<f64> }
+
+/// One difference. dx, dy, dw and dh are the second less the first's, in the first's pixels: + is right, down, wider, taller.
+/// `dy` leaves out the scroll and any shift a record above already accounts for.
+@derive(std.Json)
+pub struct Record {
+    pub n: u64
+    /// missing, extra, moved, resized, colour, weight, wrapped or spacing; pixels, compared in place
+    pub kind: str
+    /// line, mark, box, picture, rule, row of dots, or part of a line
+    pub what: str
+    /// high, medium or low
+    pub severity: str
+    pub first: Option<Place>
+    pub second: Option<Place>
+    pub dx: f64 = 0.0
+    pub dy: f64 = 0.0
+    pub dw: f64 = 0.0
+    pub dh: f64 = 0.0
+    pub first_colour: Option<str> = .None
+    pub second_colour: Option<str> = .None
+    /// the shared cause's number
+    pub cause: Option<u64> = .None
+    /// how many pixels of it differ, compared in place
+    pub pixels: Option<u64> = .None
+    pub note: str = ""
+}
+
+/// What several records share, with what it takes to fix them. A number that has no part in it is absent (null).
+@derive(std.Json)
+pub struct Cause {
+    pub n: u64
+    /// scale, letter_spacing, word_spacing, scale_and_letter_spacing, offset, shift_below, line_pitch, colour, weight or repeated
+    pub kind: str
+    pub text: str
+    /// lines or marks it holds for
+    pub count: u64
+    pub records: Vec<u64> = []
+    /// the second over the first's: divide the second's size by it
+    pub scale: Option<f64> = .None
+    /// how the letters themselves measure, the second over the first's
+    pub glyph_scale: Option<f64> = .None
+    pub letter_spacing_pt: Option<f64> = .None
+    pub word_spacing_pt: Option<f64> = .None
+    pub offset_x_pt: Option<f64> = .None
+    pub offset_y_pt: Option<f64> = .None
+    pub line_pitch_pt: Option<f64> = .None
+    /// from here down, in the first's pixels
+    pub from_y: Option<f64> = .None
+    pub stroke: Option<f64> = .None
+    pub first_colour: Option<str> = .None
+    pub second_colour: Option<str> = .None
+    /// how far the fit is off, root mean square, in pixels
+    pub residual_px: Option<f64> = .None
+}
+
+@derive(std.Json)
+pub struct Report {
+    pub schema: str = "motion-judge-compare/1"
+    /// marks, or in_place
+    pub mode: str = "marks"
+    pub first_size: Vec<u64>
+    pub second_size: Vec<u64>
+    pub px_per_pt: f64
+    pub tolerance_px: f64
+    /// the second page stands this much further down than the first's
+    pub scroll_px: f64
+    pub matched: u64
+    /// what only one side has, where the scroll would put it off the other's picture: not counted as a difference
+    pub out_of_view: Vec<Unseen>
+    pub causes: Vec<Cause>
+    pub differences: Vec<Record>
+    /// where the picture's rows come from: from the first's y on, the second stands dy lower
+    pub shifts: Vec<Shift>
+}
+
+@derive(std.Json)
+pub struct Unseen { pub side: str, pub place: Place }
+
+@derive(std.Json, Copy)
+pub struct Shift { pub first_y: f64, pub second_y: f64, pub dy: f64, pub dx: f64 = 0.0 }
+
+@derive(Copy)
+priv struct Fit { dx: f64, dy: f64, dw: f64, dh: f64, stroke: f64 }
+
+/// A matched pair with its measure.
+priv struct Found { pair: Pair, letters: Letters, fit: Fit, base_dx: f64, muted: bool }
+
+/// A record on its way, with the boxes in pixels and what it may share.
+priv struct Draft { kind: str, what: str, first: Option<Rect>, second: Option<Rect>, dx: f64 = 0.0, dy: f64 = 0.0, dw: f64 = 0.0, dh: f64 = 0.0, from: u32 = NONE, to: u32 = NONE, found: u64 = 1_000_000_000, cause: u64 = 0, note: str = "" }
+
+priv struct Work { drafts: Vec<Draft>, causes: Vec<Cause>, found: Vec<Found>, shifts: Vec<Shift>, unseen: Vec<Unseen>, scroll: f64 }
+
+const NOBODY: u64 = 1_000_000_000
+
+pub fn round3(x: f64) -> f64 {
+    let r = (x * 1000.0).round() / 1000.0
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// `x` with its sign and at most `places` decimals.
+pub fn signed(x: f64, places: u64) -> str { if x > 0.0 { "+${plain(x, places)}" } else { plain(x, places) } }
+
+pub fn plain(x: f64, places: u64) -> str {
+    let k: f64 = 1.0
+    for _ in 0..places { k *= 10.0 }
+    let r = (x * k).round() / k
+    if r == 0.0 { "0" } else if r == r.trunc() { "${r.to_i64()}" } else { "$r" }
+}
+
+pub fn hex(c: u32) -> str {
+    let digits = "0123456789abcdef"
+    let s = "#"
+    for k in 0..3 {
+        let v = channel(c, k.to_u32()).to_u64()
+        s.push(digits[v / 16..v / 16 + 1])
+        s.push(digits[v % 16..v % 16 + 1])
+    }
+    s
+}
+
+/// Where the second lies against the first's: the straight line through the letters' centres that most of them keep to. A letter off
+/// it is marked, and becomes a record of its own.
+priv fn measure(a: Mark, b: Mark, mut l: Letters) -> Fit {
+    if a.kind is .Box || b.kind is .Box {
+        return Fit { dx: b.box.x0 - a.box.x0, dy: b.box.y0 - a.box.y0, dw: b.box.w() - a.box.w(), dh: b.box.h() - a.box.h(), stroke: 1.0 }
+    }
+    if a.kind is .Rule {
+        let (p, q) = (a.glyphs[0], b.glyphs[0])
+        let (pm, qm) = (p.mass / p.peak.to_f64(), q.mass / q.peak.to_f64())
+        if a.box.h() > a.box.w() {
+            let dw = qm / b.box.h() - pm / a.box.h()
+            return Fit { dx: q.cx() - p.cx() - dw / 2.0, dy: b.box.y0 - a.box.y0, dw, dh: b.box.h() - a.box.h(), stroke: 1.0 }
+        }
+        let dh = qm / b.box.w() - pm / a.box.w()
+        return Fit { dx: b.box.x0 - a.box.x0, dy: q.cy() - p.cy() - dh / 2.0, dw: b.box.w() - a.box.w(), dh, stroke: 1.0 }
+    }
+    if a.kind is .Dots {
+        let (p, q) = (a.glyphs[0], b.glyphs[0])
+        let (pe, qe) = (a.glyphs[a.glyphs.len() - 1], b.glyphs[b.glyphs.len() - 1])
+        let dx = q.cx() - p.cx()
+        return Fit { dx, dy: q.cy() - p.cy(), dw: qe.cx() - pe.cx() - dx, dh: 0.0, stroke: 1.0 }
+    }
+    let n = l.twins.len()
+    if n == 0 { return Fit { dx: b.box.x0 - a.box.x0, dy: b.box.y0 - a.box.y0, dw: b.box.w() - a.box.w(), dh: b.box.h() - a.box.h(), stroke: 1.0 } }
+    let x0 = a.box.x0
+    let ys: Vec<f64> = []
+    for t in l.twins { ys.push(t.b.cy() - t.a.cy()) }
+    let dy = motion_judge.median(ys.clone())
+    let slope: f64 = 0.0
+    let start: f64 = 0.0
+    let reach = l.twins[n - 1].a.cx() - l.twins[0].a.cx()
+    let lined = n >= 3 && reach > 0.3 * a.box.w()
+    if lined {
+        let slopes: Vec<f64> = []
+        for i in 0..n {
+            for j in i + 1..n {
+                let run = l.twins[j].a.cx() - l.twins[i].a.cx()
+                if run > 0.2 * reach { slopes.push((l.twins[j].b.cx() - l.twins[i].b.cx()) / run - 1.0) }
+            }
+        }
+        slope = motion_judge.median(move slopes)
+        let starts: Vec<f64> = []
+        for t in l.twins { starts.push(t.b.cx() - t.a.cx() - slope * (t.a.cx() - x0)) }
+        start = motion_judge.median(move starts)
+        for round in 0..2 {
+            let off: Vec<f64> = []
+            for t in l.twins { off.push((t.b.cx() - t.a.cx() - start - slope * (t.a.cx() - x0)).abs()) }
+            let far = (4.0 * motion_judge.median(off.clone())).clamp(1.1, 1.5)
+            let (sn, su, sd, suu, sud) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            for i in 0..n {
+                l.twins[i].fits = off[i] <= far && (ys[i] - dy).abs() <= 0.7
+                if !l.twins[i].fits { continue }
+                let u = l.twins[i].a.cx() - x0
+                let d = l.twins[i].b.cx() - l.twins[i].a.cx()
+                sn += 1.0
+                su += u
+                sd += d
+                suu += u * u
+                sud += u * d
+            }
+            let below = sn * suu - su * su
+            if sn >= 3.0 && below > 0.0 { slope = (sn * sud - su * sd) / below; start = (sd - slope * su) / sn }
+        }
+    }
+    let (ax, bx, ay, by, ma, mb) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let height: f64 = 0.0
+    let y: f64 = 0.0
+    let fit: f64 = 0.0
+    for t in l.twins {
+        if !t.fits { continue }
+        ax += t.a.spread_x()
+        bx += t.b.spread_x()
+        ay += t.a.spread_y()
+        by += t.b.spread_y()
+        ma += t.a.mass / t.a.peak.to_f64()
+        mb += t.b.mass / t.b.peak.to_f64()
+        height = height.max(t.a.box.h())
+        y += t.b.cy() - t.a.cy()
+        fit += 1.0
+    }
+    let (gx, gy) = (if ax > 0.0 { bx / ax } else { 1.0 }, if ay > 0.0 { by / ay } else { 1.0 })
+    let thin = height <= 6.0
+    // a thin rule's height is its ink over its length
+    let dh = if thin { mb / b.box.w() - ma / a.box.w() } else { (gy - 1.0) * height }
+    let mid = if fit > 0.0 { y / fit } else { dy }
+    if !lined {
+        slope = gx - 1.0
+        if a.box.w() <= 6.0 { slope = (mb / b.box.h() - ma / a.box.h()) / a.box.w() }
+        start = l.twins[0].b.cx() - l.twins[0].a.cx() - slope * (l.twins[0].a.cx() - x0)
+    }
+    Fit { dx: start, dy: mid - (if dh.abs() > 0.2 { dh / 2.0 } else { 0.0 }), dw: slope * a.box.w(), dh, stroke: if ma > 0.0 { mb / ma / (gx * gy) } else { 1.0 } }
+}
+
+priv fn muted(o: Options, r: Rect) -> bool {
+    if o.only is .Some(g) { if !g.holds(r.cx(), r.cy()) { return true } }
+    for i in o.ignore { if i.touches(r) { return true } }
+    false
+}
+
+/// How far down the second a row of the first's stands.
+pub fn fall_at(shifts: [Shift], y: f64) -> f64 {
+    let dy = if shifts.len() > 0 { shifts[0].dy } else { 0.0 }
+    for s in shifts { if s.first_y <= y { dy = s.dy } }
+    dy
+}
+
+/// How far up the first's a row of the second stands.
+priv fn rise_at(shifts: [Shift], y: f64) -> f64 {
+    let dy = if shifts.len() > 0 { shifts[0].dy } else { 0.0 }
+    for s in shifts { if s.second_y <= y { dy = s.dy } }
+    dy
+}
+
+priv fn is_text(m: Mark) -> bool { m.kind is .Line || m.kind is .Mark && m.words.len() > 0 }
+
+/// Unmatched marks near each other, with nothing matched between them, are one block.
+priv fn blocks(p: Page, seq: Vec<u64>, used: Vec<bool>, s: f64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let run: Vec<u64> = []
+    for k in 0..=seq.len() {
+        if k < seq.len() && !used[k] { run.push(seq[k]); continue }
+        // a rail down the side parts nothing
+        if k < seq.len() && p.marks[seq[k]].kind is .Rule { continue }
+        // the run's marks, joined where they are close
+        let from = out.len()
+        for i in run {
+            let grown = p.marks[i].box
+            let reach = Rect { x0: grown.x0 - 10.0 * s, y0: grown.y0 - 30.0 * s, x1: grown.x1 + 10.0 * s, y1: grown.y1 + 30.0 * s }
+            let home = NOBODY
+            let g = from
+            while g < out.len() {
+                let near_it = false
+                for j in out[g] { if p.marks[j].box.touches(reach) { near_it = true } }
+                if near_it {
+                    if home == NOBODY { home = g; out[g].push(i) }
+                    else {
+                        let more = std.mem.take(mut out[g])
+                        let _ = out.swap_remove(g) ?? []
+                        for j in more { out[home].push(j) }
+                        continue
+                    }
+                }
+                g += 1
+            }
+            if home == NOBODY { out.push([i]) }
+        }
+        run = []
+    }
+    out
+}
+
+priv fn block_name(p: Page, block: Vec<u64>) -> str {
+    if block.len() == 1 { return p.marks[block[0]].kind.name() }
+    let big: str = ""
+    let lines: u64 = 0
+    for i in block { match p.marks[i].kind { .Line => { lines += 1 }, .Box => { big = "box" }, .Picture => { big = "picture" }, _ => {} } }
+    let more = block.len()
+    if big != "" { "block ($big and ${more - 1} more)" } else if lines == more { "$lines lines" } else if lines > 0 { "block ($lines lines, ${more - lines} marks)" } else { "$more marks" }
+}
+
+/// Everything about the marks on one box (or the page itself), then about those on the boxes in it.
+priv fn compare_on(a: Page, b: Page, o: Options, on_a: u32, on_b: u32, base: Option<Shift>, base_dx: f64, mut w: Work) {
+    let tol = o.tolerance
+    let seq_a = reading_order(a.marks, on_a)
+    let seq_b = reading_order(b.marks, on_b)
+    let pairs = pair_up(a, b, on_a, on_b)
+    let used_a: Vec<bool> = []
+    let used_b: Vec<bool> = []
+    for _ in seq_a { used_a.push(false) }
+    for _ in seq_b { used_b.push(false) }
+    let place_a: Vec<u64> = []
+    let place_b: Vec<u64> = []
+    for _ in a.marks { place_a.push(NOBODY) }
+    for _ in b.marks { place_b.push(NOBODY) }
+    for i in 0..seq_a.len() { place_a[seq_a[i]] = i }
+    for i in 0..seq_b.len() { place_b[seq_b[i]] = i }
+    // the same words broken into lines another way, between two pairs that agree
+    let wraps: Vec<(Vec<u64>, Vec<u64>)> = []
+    let kept: Vec<Pair> = []
+    let loose: Vec<Pair> = []
+    let last_a: u64 = 0
+    let last_b: u64 = 0
+    for k in 0..=pairs.len() {
+        let end = k == pairs.len() || !pairs[k].ordered
+        if !end && is_text(a.marks[pairs[k].a]) && alike(a.marks[pairs[k].a], b.marks[pairs[k].b]) < 0.93 { loose.push(pairs[k]); continue }
+        let to_a = if end { seq_a.len() } else { place_a[pairs[k].a] }
+        let to_b = if end { seq_b.len() } else { place_b[pairs[k].b] }
+        let one: Vec<u64> = []
+        let two: Vec<u64> = []
+        for i in last_a..to_a { if is_text(a.marks[seq_a[i]]) { one.push(seq_a[i]) } }
+        for i in last_b..to_b { if is_text(b.marks[seq_b[i]]) { two.push(seq_b[i]) } }
+        if one.len() + two.len() >= 3 && !one.is_empty() && !two.is_empty() && rewrapped(a, b, one, two) >= 0.75 {
+            for i in one { used_a[place_a[i]] = true }
+            for i in two { used_b[place_b[i]] = true }
+            wraps.push((move one, move two))
+        } else { for p in loose { kept.push(p) } }
+        loose = []
+        if end { for i in k..pairs.len() { kept.push(pairs[i]) }; break }
+        kept.push(pairs[k])
+        last_a = to_a + 1
+        last_b = to_b + 1
+    }
+    let first = w.found.len()
+    for p in kept {
+        used_a[place_a[p.a]] = true
+        used_b[place_b[p.b]] = true
+        let l = if a.marks[p.a].kind is .Box | .Dots || b.marks[p.b].kind is .Box { Letters { twins: [], only_a: [], only_b: [] } } else { letters(a.marks[p.a], b.marks[p.b]) }
+        let fit = measure(a.marks[p.a], b.marks[p.b], mut l)
+        w.found.push(Found { pair: p, letters: move l, fit, base_dx, muted: muted(o, a.marks[p.a].box) })
+    }
+    // how far down each pair says the second page stands
+    let dys: Vec<f64> = []
+    for k in first..w.found.len() { if w.found[k].pair.ordered { dys.push(w.found[k].fit.dy) } }
+    let n = dys.len()
+    let common_dy: f64 = 0.0
+    let most: u64 = 0
+    for d in dys { let c: u64 = 0; for e in dys { if (d - e).abs() <= tol { c += 1 } }; if c > most { most = c; common_dy = d } }
+    let r = if base is .Some(s) { s.dy } else { common_dy }
+    // marks that belong to the screen, not the page, stay where they are when it scrolls
+    let still: Vec<bool> = []
+    for k in 0..n {
+        let m = w.found[first + k].pair.a
+        still.push(base.is_none() && dys[k].abs() <= tol && (dys[k] - common_dy).abs() > tol && !(a.marks[m].kind is .Line))
+    }
+    // lines set a little too far apart, each a little lower than the last
+    let drift: Vec<f64> = []
+    for _ in 0..n { drift.push(0.0) }
+    let k: u64 = 0
+    while k < n {
+        let e = k
+        while e + 1 < n {
+            let (p, q) = (w.found[first + e].pair, w.found[first + e + 1].pair)
+            let one = a.marks[p.a].view_it()
+            let two = a.marks[q.a].view_it()
+            let next = place_a[q.a] == place_a[p.a] + 1 && place_b[q.b] == place_b[p.b] + 1
+            if !next || !(one.kind is .Line) || !(two.kind is .Line) || !near(one.colour, two.colour, 40) || (one.small - two.small).abs() > 0.08 * one.small + 1.0 || two.box.y0 < one.box.y1 || two.box.cy() - one.box.cy() > 6.0 * one.small { break }
+            e += 1
+        }
+        let steps = e - k
+        if steps >= 3 {
+            let each = (dys[e] - dys[k]) / steps.to_f64()
+            let straight = true
+            for i in k..=e { if (dys[i] - dys[k] - each * (i - k).to_f64()).abs() > 0.75 { straight = false } }
+            if straight && (each * steps.to_f64()).abs() > (2.0 * tol).max(1.0) {
+                for i in k..n { drift[i] += each * (if i <= e { i - k } else { steps }).to_f64() }
+                let (top, foot) = (a.marks[w.found[first + k].pair.a].box, a.marks[w.found[first + e].pair.a].box)
+                let pitch = (foot.cy() - top.cy()) / steps.to_f64()
+                if !muted(o, top) {
+                    let c = w.causes.len() + 1
+                    w.causes.push(Cause { n: c, kind: "line_pitch", count: steps + 1, line_pitch_pt: .Some(round3(each / o.scale)), from_y: .Some(round3(top.y0)), offset_y_pt: .Some(round3(each * steps.to_f64() / o.scale)),
+                        text: "${steps + 1} lines from y ${plain(top.y0, 0)} stand ${plain(each.abs(), 2)} px too ${if each > 0.0 { "far apart" } else { "close" }} each (${plain(pitch / o.scale, 2)} pt apart in the first, ${plain((pitch + each) / o.scale, 2)} in the second)" })
+                    w.drafts.push(Draft { kind: "spacing", what: "lines", first: .Some(top.join(foot)), second: .Some(top.join(foot).shift(0.0, dys[k])), dy: each, dh: each * steps.to_f64(), cause: c, note: "line to line" })
+                }
+            }
+        }
+        k = e + 1
+    }
+    for i in 0..n { dys[i] -= drift[i] }
+    // then the steps: a gap that differs moves everything under it
+    let settled: Vec<f64> = []
+    let begun = false
+    for k in 0..n {
+        let f = first + k
+        let (p, q) = (w.found[f].pair, if k > 0 { w.found[f - 1].pair } else { w.found[f].pair })
+        let box = a.marks[p.a].box
+        if still[k] { settled.push(dys[k]); continue }
+        // the next one below it that scrolls with the page
+        let after = n
+        for j in k + 1..n { if !still[j] && a.marks[w.found[first + j].pair.a].box.y0 >= box.y1 { after = j; break } }
+        let agrees = after < n && (dys[after] - dys[k]).abs() <= tol
+        if !begun {
+            begun = true
+            // the first pair alone says where the page stands when the next agrees, or when a block comes between them
+            let parted = false
+            if after < n {
+                let next = w.found[first + after].pair
+                for i in place_a[p.a] + 1..std.num.max(place_a[next.a], place_a[p.a] + 1) { if !used_a[i] { parted = true } }
+                for i in place_b[p.b] + 1..std.num.max(place_b[next.b], place_b[p.b] + 1) { if !used_b[i] { parted = true } }
+            }
+            if base.is_none() && (agrees || parted) { r = dys[k] }
+            if base.is_none() { w.scroll = r; w.shifts.push(Shift { first_y: 0.0, second_y: 0.0, dy: r }) }
+        }
+        let step = dys[k] - r
+        if step.abs() > tol {
+            // a block only one side has accounts for it
+            let gap = false
+            if k > 0 {
+                for i in place_a[q.a] + 1..std.num.max(place_a[p.a], place_a[q.a] + 1) { if !used_a[i] { gap = true } }
+                for i in place_b[q.b] + 1..std.num.max(place_b[p.b], place_b[q.b] + 1) { if !used_b[i] { gap = true } }
+                for v in wraps { if place_a[v.0[0]] > place_a[q.a] && place_a[v.0[0]] < place_a[p.a] { gap = true } }
+            } else { gap = base.is_none() && place_a[p.a] + place_b[p.b] > 0 }
+            let returns = after < n && (dys[after] - r).abs() <= tol
+            // something small on its own, an icon say, doesn't carry the page with it
+            let carries = a.marks[p.a].kind is .Line || box.w() >= 60.0 * o.scale
+            if agrees || gap && !returns && carries {
+                r = dys[k]
+                if base.is_none() { w.shifts.push(Shift { first_y: box.y0 - 1.0, second_y: b.marks[p.b].box.y0 - 1.0, dy: r + drift[k] }) }
+                if !gap && !w.found[f].muted {
+                    let above = if k > 0 { a.marks[q.a].box } else { Rect { x0: box.x0, y0: 0.0, x1: box.x1, y1: 0.0 } }
+                    let top = above.y1.min(box.y0)
+                    let c = w.causes.len() + 1
+                    let under: u64 = 0
+                    for j in k..n { if !still[j] && (dys[j] - r).abs() <= tol { under += 1 } }
+                    w.causes.push(Cause { n: c, kind: "shift_below", count: under, offset_y_pt: .Some(round3(step / o.scale)), from_y: .Some(round3(box.y0)),
+                        text: "everything after y ${plain(top, 0)} sits ${plain(step.abs(), 2)} px ${if step > 0.0 { "low" } else { "high" }} ($under marks): the gap above y ${plain(box.y0, 0)} is ${plain(step.abs() / o.scale, 2)} pt too ${if step > 0.0 { "tall" } else { "short" }}" })
+                    let seam = Rect { x0: box.x0, y0: top, x1: box.x1, y1: box.y0.max(top + 1.0) }
+                    w.drafts.push(Draft { kind: "spacing", what: "gap", first: .Some(seam), second: .Some(seam.shift(0.0, dys[k] - step + drift[k])), dy: step, dh: step, cause: c })
+                }
+            }
+        }
+        settled.push(r)
+    }
+    if base.is_none() && w.shifts.is_empty() { w.shifts.push(Shift { first_y: 0.0, second_y: 0.0, dy: 0.0 }) }
+    // each pair on its own
+    for k in first..w.found.len() {
+        let i = k - first
+        let ordered = i < n
+        let p = w.found[k].pair
+        let one = a.marks[p.a].view_it()
+        let two = b.marks[p.b].view_it()
+        let slid = if ordered { dys[i] - settled[i] } else { w.found[k].fit.dy - (if base is .Some(s) { s.dy } else { fall_at(w.shifts, one.box.y0) }) }
+        // what may belong to the screen is measured from there when that is nearer
+        if (ordered && one.kind is .Line) || base.is_some() || slid.abs() < w.found[k].fit.dy.abs() { w.found[k].fit.dy = slid }
+        w.found[k].fit.dx -= base_dx
+        if w.found[k].muted { continue }
+        pair_records(one, two, k, o, mut w)
+        if one.kind is .Box && two.kind is .Box {
+            let inside = Shift { first_y: 0.0, second_y: 0.0, dy: two.box.y0 - one.box.y0 }
+            compare_on(a, b, o, p.a.to_u32(), p.b.to_u32(), .Some(inside), two.box.x0 - one.box.x0, mut w)
+        }
+    }
+    for v in wraps {
+        let box_a = a.marks[v.0[0]].box
+        let box_b = b.marks[v.1[0]].box
+        for i in v.0 { box_a = box_a.join(a.marks[i].box) }
+        for i in v.1 { box_b = box_b.join(b.marks[i].box) }
+        if !muted(o, box_a) { w.drafts.push(Draft { kind: "wrapped", what: "lines", first: .Some(box_a), second: .Some(box_b), dw: box_b.w() - box_a.w(), dh: box_b.h() - box_a.h(), note: "the same words in ${v.0.len()} lines in the first, ${v.1.len()} in the second" }) }
+    }
+    // what only one side has
+    let edge: f64 = 2.0
+    for g in blocks(a, seq_a, used_a, o.scale) {
+        let box = a.marks[g[0]].box
+        for i in g { box = box.join(a.marks[i].box) }
+        if muted(o, box) { continue }
+        let there = box.shift(0.0, if base is .Some(s) { s.dy } else { fall_at(w.shifts, box.y0) })
+        if there.y1 <= edge || there.y0 >= b.h.to_f64() - edge { w.unseen.push(Unseen { side: "first", place: placed(box, o.scale) }); continue }
+        w.drafts.push(Draft { kind: "missing", what: block_name(a, g), first: .Some(box), second: .None, from: a.marks[g[0]].colour })
+    }
+    for g in blocks(b, seq_b, used_b, o.scale) {
+        let box = b.marks[g[0]].box
+        for i in g { box = box.join(b.marks[i].box) }
+        let there = box.shift(0.0 - base_dx, 0.0 - (if base is .Some(s) { s.dy } else { rise_at(w.shifts, box.y0) }))
+        if muted(o, there) { continue }
+        if there.y1 <= edge || there.y0 >= a.h.to_f64() - edge { w.unseen.push(Unseen { side: "second", place: placed(box, o.scale) }); continue }
+        w.drafts.push(Draft { kind: "extra", what: block_name(b, g), first: .None, second: .Some(box), to: b.marks[g[0]].colour })
+    }
+}
+
+/// Runs of neighbouring letters, as one box each.
+priv fn runs_together(v: Vec<Blob>, gap: f64) -> Vec<Blob> {
+    let out: Vec<Blob> = []
+    for g in v {
+        let n = out.len()
+        if n > 0 && g.box.x0 - out[n - 1].box.x1 <= gap { out[n - 1] = out[n - 1].join(g) } else { out.push(g) }
+    }
+    out
+}
+
+priv fn pair_records(a: Mark, b: Mark, k: u64, o: Options, mut w: Work) {
+    let tol = o.tolerance
+    let f = w.found[k].fit
+    let what = a.kind.name()
+    let drafts: Vec<Draft> = []
+    let sized = f.dw.abs() > tol || f.dh.abs() > tol
+    if sized || f.dx.abs() > tol || f.dy.abs() > tol {
+        let note = if a.kind is .Dots { "${a.glyphs.len()} dots against ${b.glyphs.len()}, ${plain(a.pitch, 2)} px apart in the first and ${plain(b.pitch, 2)} in the second, ${plain(a.small, 0)} px tall against ${plain(b.small, 0)}" } else { "" }
+        drafts.push(Draft { kind: if sized { "resized" } else { "moved" }, what: what.clone(), first: .Some(a.box), second: .Some(b.box), dx: f.dx, dy: f.dy, dw: f.dw, dh: f.dh, found: k, note })
+    } else if a.kind is .Dots && ((a.pitch - b.pitch).abs() > 0.1 * tol || (a.small - b.small).abs() > tol) {
+        drafts.push(Draft { kind: "resized", what: what.clone(), first: .Some(a.box), second: .Some(b.box), dw: b.pitch - a.pitch, dh: b.small - a.small, found: k, note: "${a.glyphs.len()} dots against ${b.glyphs.len()}, ${plain(a.pitch, 2)} px apart in the first, ${plain(b.pitch, 2)} in the second" })
+    }
+    // letters rounded to other pixels, in a line that is right as a whole
+    if drafts.is_empty() && a.kind is .Line {
+        let most: f64 = 0.0
+        let n: u64 = 0
+        for t in w.found[k].letters.twins {
+            let off = t.b.cx() - t.a.cx() - f.dx - w.found[k].base_dx
+            if !t.fits || off.abs() <= std.num.max(tol, 0.5) { continue }
+            n += 1
+            if off.abs() > most.abs() { most = off }
+        }
+        if n > 0 { drafts.push(Draft { kind: "moved", what: "letters", first: .Some(a.box), second: .Some(b.box), dx: most, found: k, note: "$n of ${w.found[k].letters.twins.len()} letters" }) }
+    }
+    // the letters that keep to neither the line nor its fit
+    let spot: Option<Draft> = .None
+    let count: f64 = 0.0
+    let slope = f.dw / a.box.w()
+    let twins = w.found[k].letters.twins.view_of()
+    let edge: f64 = 0.0
+    for i in 0..=twins.len() {
+        let off = i < twins.len() && !twins[i].fits
+        if off && (spot.is_none() || twins[i].a.box.x0 - edge <= 0.6 * a.box.h()) {
+            let t = twins[i]
+            let dx = t.b.cx() - t.a.cx() - f.dx - w.found[k].base_dx - slope * (t.a.cx() - a.box.x0)
+            let dy = t.b.cy() - t.a.cy() - (median_fall(twins))
+            edge = t.a.box.x1
+            count += 1.0
+            spot = if move spot is .Some(d) { .Some(Draft { first: .Some((d.first ?? t.a.box).join(t.a.box)), second: .Some((d.second ?? t.b.box).join(t.b.box)), dx: d.dx + dx, dy: d.dy + dy, ..d }) }
+                else { .Some(Draft { kind: "moved", what: "part of a line", first: .Some(t.a.box), second: .Some(t.b.box), dx, dy, found: NOBODY }) }
+            continue
+        }
+        if move spot is .Some(d) {
+            let dx = d.dx / count
+            let dy = d.dy / count
+            if dx.abs() > tol || dy.abs() > tol { drafts.push(Draft { dx, dy, ..d }) }
+        }
+        spot = .None
+        count = 0.0
+        if off {
+            let t = twins[i]
+            spot = .Some(Draft { kind: "moved", what: "part of a line", first: .Some(t.a.box), second: .Some(t.b.box), dx: t.b.cx() - t.a.cx() - f.dx - w.found[k].base_dx - slope * (t.a.cx() - a.box.x0), dy: t.b.cy() - t.a.cy() - median_fall(twins) })
+            edge = t.a.box.x1
+            count = 1.0
+        }
+    }
+    for g in runs_together(w.found[k].letters.only_a, 0.8 * a.box.h()) { drafts.push(Draft { kind: "missing", what: "part of a line", first: .Some(g.box), second: .None, from: g.colour }) }
+    for g in runs_together(w.found[k].letters.only_b, 0.8 * a.box.h()) { drafts.push(Draft { kind: "extra", what: "part of a line", first: .None, second: .Some(g.box), to: g.colour }) }
+    // its colour: the whole mark's, or some words'
+    let small = a.box.h() <= 9.0 || a.box.w() <= 9.0
+    if !near(a.colour, b.colour, if a.kind != b.kind { 40 } else if a.kind is .Box { 3 } else if small { 40 } else { 14 }) {
+        drafts.push(Draft { kind: "colour", what: what.clone(), first: .Some(a.box), second: .Some(b.box), from: a.colour, to: b.colour, found: k })
+    } else {
+        let odd_a: Vec<Blob> = []
+        let odd_b: Vec<Blob> = []
+        for t in twins { if t.a.area >= 60 && t.b.area >= 60 && !near(t.a.colour, t.b.colour, 48) { odd_a.push(t.a); odd_b.push(t.b) } }
+        let (left, right) = (runs_together(odd_a, 0.8 * a.box.h()), runs_together(odd_b, 0.8 * a.box.h()))
+        for i in 0..std.num.min(left.len(), right.len()) { drafts.push(Draft { kind: "colour", what: "part of a line", first: .Some(left[i].box), second: .Some(right[i].box), from: left[i].colour, to: right[i].colour }) }
+    }
+    if twins.len() >= 3 && (f.stroke - 1.0).abs() > 0.06 {
+        drafts.push(Draft { kind: "weight", what, first: .Some(a.box), second: .Some(b.box), dw: f.stroke, found: k, note: "its strokes hold ${plain(f.stroke, 3)} times the first's ink" })
+    }
+    for d in move drafts { w.drafts.push(move d) }
+}
+
+priv fn median_fall(twins: [Twin]) -> f64 {
+    let v: Vec<f64> = []
+    for t in twins { if t.fits { v.push(t.b.cy() - t.a.cy()) } }
+    motion_judge.median(move v)
+}
+
+/// Sums for a straight fit of how far each letter is off against where it stands, how many letters come before it, and how many words.
+priv struct Sums { n: f64 = 0.0, dd: f64 = 0.0, xx: f64 = 0.0, xd: f64 = 0.0, ii: f64 = 0.0, id: f64 = 0.0, xi: f64 = 0.0, ww: f64 = 0.0, wd: f64 = 0.0 }
+
+priv fn gather(l: Letters, mut s: Sums) {
+    let (n, mx, mi, mw, md) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for t in l.twins {
+        if !t.fits { continue }
+        n += 1.0
+        mx += t.a.cx()
+        mi += t.index.to_f64()
+        mw += t.word.to_f64()
+        md += t.b.cx() - t.a.cx()
+    }
+    if n < 3.0 { return }
+    for t in l.twins {
+        if !t.fits { continue }
+        let x = t.a.cx() - mx / n
+        let i = t.index.to_f64() - mi / n
+        let v = t.word.to_f64() - mw / n
+        let d = t.b.cx() - t.a.cx() - md / n
+        s.dd += d * d
+        s.xx += x * x
+        s.xd += x * d
+        s.ii += i * i
+        s.id += i * d
+        s.xi += x * i
+        s.ww += v * v
+        s.wd += v * d
+    }
+    s.n += n - 1.0
+}
+
+priv fn left_over(all: f64, across: f64, along: f64) -> f64 { if along > 0.0 { (all - across * across / along).max(0.0) } else { all } }
+
+/// The causes lines of one size and colour share: their size, their letter spacing, where they start.
+priv fn shared_by_lines(a: Page, o: Options, mut w: Work) {
+    let tol = o.tolerance
+    let styles: Vec<Vec<u64>> = []
+    for k in 0..w.found.len() {
+        let m = a.marks[w.found[k].pair.a]
+        if !(m.kind is .Line) || w.found[k].muted { continue }
+        let home = NOBODY
+        for s in 0..styles.len() {
+            let t = a.marks[w.found[styles[s][0]].pair.a]
+            if (t.small - m.small).abs() <= 0.06 * t.small + 1.0 && near(t.colour, m.colour, 40) { home = s; break }
+        }
+        if home == NOBODY { styles.push([k]) } else { styles[home].push(k) }
+    }
+    for style in styles {
+        let look = a.marks[w.found[style[0]].pair.a]
+        let name = "with ${plain(look.small / o.scale, 1)} pt lower case"
+        // lines stretched alike
+        let by_slope = style.clone()
+        by_slope.sort_by { p, q => order(w.found[p].fit.dw / a.marks[w.found[p].pair.a].box.w(), w.found[q].fit.dw / a.marks[w.found[q].pair.a].box.w()) }
+        let from: u64 = 0
+        while from < by_slope.len() {
+            let to = from + 1
+            let slope = w.found[by_slope[from]].fit.dw / a.marks[w.found[by_slope[from]].pair.a].box.w()
+            let sum = slope
+            while to < by_slope.len() {
+                let m = a.marks[w.found[by_slope[to]].pair.a].box.w()
+                let s = w.found[by_slope[to]].fit.dw / m
+                if (s - sum / (to - from).to_f64()).abs() * m > 1.0 + 0.2 * (s * m).abs() { break }
+                sum += s
+                to += 1
+            }
+            stretched(a, o, by_slope.view_of()[from..to], style.len(), name, mut w)
+            from = to
+        }
+        // lines that start the same distance off
+        let by_start = style.clone()
+        by_start.sort_by { p, q => order(w.found[p].fit.dx, w.found[q].fit.dx) }
+        from = 0
+        while from < by_start.len() {
+            let to = from + 1
+            while to < by_start.len() && w.found[by_start[to]].fit.dx - w.found[by_start[from]].fit.dx <= 0.5 { to += 1 }
+            let n = to - from
+            let mid = w.found[by_start[from + n / 2]].fit.dx
+            if n >= 2 && mid.abs() > tol {
+                let c = w.causes.len() + 1
+                let hit: u64 = 0
+                for i in 0..w.drafts.len() {
+                    if w.drafts[i].cause != 0 || w.drafts[i].kind != "moved" { continue }
+                    if has(by_start.view_of()[from..to], w.drafts[i].found) { w.drafts[i].cause = c; hit += 1 }
+                }
+                if hit > 0 {
+                    w.causes.push(Cause { n: c, kind: "offset", count: n, offset_x_pt: .Some(round3(mid / o.scale)),
+                        text: "${how_many(n, style.len())} $name start ${plain(mid.abs(), 2)} px too far ${if mid > 0.0 { "right" } else { "left" }} (${plain(mid.abs() / o.scale, 2)} pt)" })
+                }
+            }
+            from = to
+        }
+    }
+}
+
+priv fn how_many(n: u64, all: u64) -> str { if n == all { if n == 1 { "the one line" } else { "all $n lines" } } else { "$n of $all lines" } }
+
+priv fn stretched(a: Page, o: Options, lines: [u64], all: u64, name: str, mut w: Work) {
+    let s = Sums {}
+    let widest: f64 = 0.0
+    let most: f64 = 0.0
+    let words: f64 = 0.0
+    let ga: f64 = 0.0
+    let gb: f64 = 0.0
+    for k in lines {
+        gather(w.found[k].letters, mut s)
+        widest = widest.max(a.marks[w.found[k].pair.a].box.w())
+        most = most.max(w.found[k].letters.twins.len().to_f64())
+        words = words.max(a.marks[w.found[k].pair.a].words.len().to_f64())
+        for t in w.found[k].letters.twins { if t.fits { ga += t.a.spread_x() + t.a.spread_y(); gb += t.b.spread_x() + t.b.spread_y() } }
+    }
+    if s.n < 6.0 || ga <= 0.0 { return }
+    let glyph = gb / ga
+    let scale = s.xd / s.xx
+    let letter = if s.ii > 0.0 { s.id / s.ii } else { 0.0 }
+    let word = if s.ww > 0.0 { s.wd / s.ww } else { 0.0 }
+    let (rs, rl, rw) = (left_over(s.dd, s.xd, s.xx), left_over(s.dd, s.id, s.ii), left_over(s.dd, s.wd, s.ww))
+    // letters rounded to whole pixels wander on their own: a stretch has to stand well clear of that
+    if (scale * widest).abs() <= o.tolerance || scale.abs() < 4.0 * (rs / s.n / s.xx).sqrt() { return }
+    // both at once
+    let under = s.xx * s.ii - s.xi * s.xi
+    let scale2 = if under > 1.0e-6 * s.xx * s.ii { (s.xd * s.ii - s.id * s.xi) / under } else { 0.0 }
+    let letter2 = if under > 1.0e-6 * s.xx * s.ii { (s.id * s.xx - s.xd * s.xi) / under } else { 0.0 }
+    let rb = (s.dd - scale2 * s.xd - letter2 * s.id).max(0.0)
+    let least = rs.min(rl).min(rw)
+    // the letters' own size settles what the spacing alone can't
+    let grown = (glyph - 1.0).abs() > 0.5 * scale.abs()
+    let c = w.causes.len() + 1
+    let n = lines.len()
+    let wide = "${plain(scale.abs() * 100.0, 3)}% too ${if scale > 0.0 { "wide" } else { "narrow" }}"
+    let who = "${how_many(n, all)} $name ${if n == 1 { "is" } else { "are" }} $wide"
+    let cause: Cause = if rb < 0.5 * least && (scale2 * widest).abs() > 2.0 * o.tolerance && (letter2 * most).abs() > 2.0 * o.tolerance && (rs / s.n).sqrt() > 0.15 && grown {
+        Cause { n: c, kind: "scale_and_letter_spacing", count: n, text: "$who: letters ${plain(1.0 + scale2, 4)} times the first's size, and ${signed(letter2 / o.scale, 3)} pt between them", scale: .Some(round5(1.0 + scale2)), letter_spacing_pt: .Some(round5(letter2 / o.scale)), residual_px: .Some(round3((rb / s.n).sqrt())) }
+    } else if rw * 1.5 < rs.min(rl) && !grown {
+        Cause { n: c, kind: "word_spacing", count: n, text: "$who: each space is ${signed(word, 3)} px (${signed(word / o.scale, 3)} pt)", word_spacing_pt: .Some(round5(word / o.scale)), residual_px: .Some(round3((rw / s.n).sqrt())) }
+    } else if rl < rs * (if grown { 0.6 } else { 1.3 }) {
+        Cause { n: c, kind: "letter_spacing", count: n, text: "$who: each letter's spacing is ${signed(letter, 3)} px (${signed(letter / o.scale, 4)} pt)", letter_spacing_pt: .Some(round5(letter / o.scale)), residual_px: .Some(round3((rl / s.n).sqrt())) }
+    } else {
+        Cause { n: c, kind: "scale", count: n, text: "$who: divide its size by ${plain(1.0 + scale, 5)}", scale: .Some(round5(1.0 + scale)), residual_px: .Some(round3((rs / s.n).sqrt())) }
+    }
+    cause.glyph_scale = .Some(round5(glyph))
+    for i in 0..w.drafts.len() { if w.drafts[i].cause == 0 && (w.drafts[i].kind == "resized" || w.drafts[i].what == "letters") && has(lines, w.drafts[i].found) { w.drafts[i].cause = c } }
+    w.causes.push(move cause)
+}
+
+pub fn round5(x: f64) -> f64 { (x * 100000.0).round() / 100000.0 }
+
+/// Colours, weights and lone marks that differ the same way several times over.
+priv fn shared_by_records(o: Options, mut w: Work) {
+    for i in 0..w.drafts.len() {
+        if w.drafts[i].cause != 0 { continue }
+        let like: Vec<u64> = [i]
+        for j in i + 1..w.drafts.len() { if w.drafts[j].cause == 0 && alike_drafts(w.drafts[i], w.drafts[j]) { like.push(j) } }
+        let kind = w.drafts[i].kind.clone()
+        if like.len() < (if kind == "colour" || kind == "weight" || w.drafts[i].what == "letters" { 2u64 } else { 3u64 }) { continue }
+        let c = w.causes.len() + 1
+        let n = like.len()
+        for j in like { w.drafts[j].cause = c }
+        let what = w.drafts[i].what.clone()
+        let cause: Cause = if kind == "colour" {
+            let (p, q) = (hex(w.drafts[i].from), hex(w.drafts[i].to))
+            Cause { n: c, kind: "colour", count: n, text: "$n marks are $q where the first's are $p", first_colour: .Some(p.clone()), second_colour: .Some(q.clone()) }
+        } else if kind == "weight" {
+            let sum: f64 = 0.0
+            for j in like { sum += w.drafts[j].dw }
+            let mean = sum / n.to_f64()
+            Cause { n: c, kind: "weight", count: n, text: "$n lines are drawn ${if mean > 1.0 { "heavier" } else { "lighter" }}, with ${plain(mean, 3)} times the first's ink", stroke: .Some(round3(mean)) }
+        } else if what == "letters" {
+            Cause { n: c, kind: "rounding", count: n, text: "in $n lines that are right as a whole, some letters sit up to a pixel off: their places are rounded to other pixels" }
+        } else if kind == "moved" || kind == "resized" {
+            let d = w.drafts[i].clone()
+            Cause { n: c, kind: "repeated", count: n, text: "$n times a $what is off by the same: x ${signed(d.dx, 2)}, y ${signed(d.dy, 2)}, width ${signed(d.dw, 2)}, height ${signed(d.dh, 2)} px", offset_x_pt: .Some(round3(d.dx / o.scale)), offset_y_pt: .Some(round3(d.dy / o.scale)) }
+        } else {
+            let box = w.drafts[i].first ?? (w.drafts[i].second ?? Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 })
+            Cause { n: c, kind: "repeated", count: n, text: "$n alike are $kind: a $what ${plain(box.w(), 0)} x ${plain(box.h(), 0)} px, the first of them at ${plain(box.x0, 0)}, ${plain(box.y0, 0)}" }
+        }
+        w.causes.push(move cause)
+    }
+}
+
+priv fn alike_drafts(p: Draft, q: Draft) -> bool {
+    if p.kind != q.kind || p.what != q.what { return false }
+    if p.kind == "colour" { return near(p.from, q.from, 12) && near(p.to, q.to, 12) }
+    if p.kind == "weight" { return (p.dw - q.dw).abs() < 0.04 }
+    if p.what == "letters" { return true }
+    if p.kind == "moved" || p.kind == "resized" { return (p.dx - q.dx).abs() <= 0.35 && (p.dy - q.dy).abs() <= 0.35 && (p.dw - q.dw).abs() <= 0.35 && (p.dh - q.dh).abs() <= 0.35 }
+    if p.kind != "missing" && p.kind != "extra" { return false }
+    let zero = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
+    let (a, b) = (p.first ?? (p.second ?? zero), q.first ?? (q.second ?? zero))
+    (a.w() - b.w()).abs() <= 2.0 && (a.h() - b.h()).abs() <= 2.0
+}
+
+priv fn place(r: Option<Rect>, s: f64) -> Option<Place> {
+    let .Some(b) = r else { return .None }
+    .Some(placed(b, s))
+}
+
+priv fn placed(b: Rect, s: f64) -> Place { Place { px: [round3(b.x0), round3(b.y0), round3(b.x1), round3(b.y1)], pt: [round3(b.x0 / s), round3(b.y0 / s), round3(b.x1 / s), round3(b.y1 / s)] } }
+
+priv fn colour(c: u32) -> Option<str> { if c == NONE { .None } else { .Some(hex(c)) } }
+
+priv fn severity(d: Draft, s: f64) -> str {
+    let grade: u64 = if d.kind == "missing" || d.kind == "extra" {
+        let r = d.first ?? (d.second ?? Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 })
+        let size = r.w() * r.h() / (s * s)
+        if size > 400.0 { 2 } else if size > 40.0 { 1 } else { 0 }
+    } else if d.kind == "wrapped" { 2 }
+    else if d.kind == "colour" { let c = apart(d.from, d.to); if c > 150 { 2 } else if c > 40 { 1 } else { 0 } }
+    else if d.kind == "weight" { if (d.dw - 1.0).abs() > 0.15 { 2 } else { 1 } }
+    else {
+        let off = d.dx.abs().max(d.dy.abs()).max(d.dw.abs()).max(d.dh.abs())
+        if off > 2.0 * s { 2 } else if off > s / 2.0 { 1 } else { 0 }
+    }
+    if grade == 2 { "high" } else if grade == 1 { "medium" } else { "low" }
+}
+
+pub fn compare(a: Page, b: Page, o: Options) -> Report {
+    let w = Work { drafts: [], causes: [], found: [], shifts: [], unseen: [], scroll: 0.0 }
+    compare_on(a, b, o, NONE, NONE, .None, 0.0, mut w)
+    shared_by_lines(a, o, mut w)
+    shared_by_records(o, mut w)
+    let turn: Vec<u64> = []
+    let top: Vec<f64> = []
+    for i in 0..w.drafts.len() {
+        turn.push(i)
+        let y: f64 = if w.drafts[i].first is .Some(r) { r.y0 } else if w.drafts[i].second is .Some(r) { r.y0 - rise_at(w.shifts, r.y0) } else { 0.0 }
+        top.push(y)
+    }
+    turn.sort_by { p, q => if top[p] == top[q] { p.cmp(q) } else { order(top[p], top[q]) } }
+    let out: Vec<Record> = []
+    for i in turn {
+        let d = w.drafts[i]
+        let n = out.len() + 1
+        if d.cause > 0 { w.causes[d.cause - 1].records.push(n) }
+        out.push(Record {
+            n, kind: d.kind.clone(), what: d.what.clone(), severity: severity(d, o.scale), first: place(d.first, o.scale), second: place(d.second, o.scale),
+            dx: round3(d.dx), dy: round3(d.dy), dw: if d.kind == "weight" { 0.0 } else { round3(d.dw) }, dh: round3(d.dh),
+            first_colour: colour(d.from), second_colour: colour(d.to), cause: if d.cause > 0 { .Some(d.cause) } else { .None }, note: d.note.clone()
+        })
+    }
+    let scroll = round3(w.scroll)
+    Report { first_size: [a.w, a.h], second_size: [b.w, b.h], px_per_pt: o.scale, tolerance_px: o.tolerance, scroll_px: scroll, matched: w.found.len(), out_of_view: move w.unseen, causes: move w.causes, differences: move out, shifts: move w.shifts }
+}
+
+priv fn has(v: [u64], x: u64) -> bool {
+    for y in v { if y == x { return true } }
+    false
+}
