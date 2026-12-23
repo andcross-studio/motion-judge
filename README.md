@@ -45,13 +45,33 @@ cyan, and what agrees is grey (so a changed colour is murky there). On the right
 
 ## Quick start
 
-Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
-[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. For recordings
-you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in 2.2.0. Then:
+On a Mac with Apple silicon:
 
 ```sh
-tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
-./motion-judge --examples clips                         # draws short clips and two pages, with planted faults
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-macos-arm64.tar.gz
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
+grep macos-arm64 SHA256SUMS.txt | shasum -a 256 -c -
+tar xzf motion-judge-macos-arm64.tar.gz motion-judge
+```
+
+On Linux x86-64:
+
+```sh
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
+grep linux-x86_64 SHA256SUMS.txt | sha256sum -c -
+tar xzf motion-judge-linux-x86_64.tar.gz motion-judge
+```
+
+The third line checks the download and says OK. The program is one file: put it where you like.
+
+If you downloaded it in a browser, macOS may refuse to open it, as it isn't signed: `xattr -d com.apple.quarantine motion-judge`.
+
+For recordings you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in
+2.2.0. `--examples` draws short clips and two pages, most with a planted fault, to try it on:
+
+```sh
+./motion-judge --examples clips
 ./motion-judge clips/flash.mp4
 ./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
 ./motion-judge compare clips/first.png clips/second.png --picture clips/compared.png
@@ -138,9 +158,9 @@ None of them records the finger's path, so either run without `--touch` or have 
 
 For iOS simulators, `motion-judge record` makes one drag, records it and writes the touch file. It uses
 [agent-device](https://github.com/callstack/agent-device); open your app with that first.
+Here the finger goes from y 600 to 300 in 0.9 s at x 200, then holds for 0.3 s, on a screen 402 points wide:
 
 ```sh
-# from y 600 to 300 in 0.9 s, then hold 0.3 s; x is 200; the screen is 402 points wide
 motion-judge record drag.mp4 200 600 300:900:300 --width 402
 motion-judge drag.mp4 --touch drag.touch.json
 ```
@@ -293,6 +313,8 @@ In two pictures:
 
 - **It doesn't read.** Two words of the same shape are the same word to it.
 - **It doesn't know which is right,** or whether a difference was meant.
+- **A word missing from the middle of a line,** with its gap left open, is two differences in 2.2.0: the end of that line is missing, and a
+  new one is extra. The code here already counts it as one.
 - **Letters up to a pixel off** in a line that is right as a whole are one difference for the line: programs often put letters on whole pixels.
 - **Very faint ink is missed:** less than about 12 levels a channel from what is behind it.
 - **Photographs and what shows through a blur** are not understood, only seen as marks. Leave them out with `--ignore`, or compare them
