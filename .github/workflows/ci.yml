@@ -45,17 +45,6 @@ jobs:
         run: out/motion-judge --selftest
       - name: Stored findings
         run: out/motion-judge --selftest expected
-      - name: TEMPORARY, the same as master on every clip
-        run: |
-          git fetch -q --depth 1 origin master && git worktree add -q ../master FETCH_HEAD && (cd ../master && ./build.sh)
-          mkdir ../same && cd ../same && ../master/out/motion-judge --examples a > /dev/null && cp -r a b
-          for d in a b; do
-            p=$GITHUB_WORKSPACE/out/motion-judge; [ $d = a ] && p=$PWD/../master/out/motion-judge
-            (cd $d; for f in *.mp4 nothing.mp4; do t=""; [ -f ${f%.mp4}.touch.json ] && t="--touch ${f%.mp4}.touch.json"
-              "$p" $f $t >> said 2>&1 || echo "exit $?" >> said; "$p" $f $t --json >> said 2>&1 || true; done
-              "$p" --nonsense >> said 2>&1 || echo "exit $?" >> said; "$p" --version >> said)
-          done
-          diff -r a b && echo "IDENTICAL: $(ls a | wc -l) files from $(ls a/*.mp4 | wc -l) clips"
       - name: Comparing pages, recording a drag
         run: tests/compare.sh
       - name: Watching live screens

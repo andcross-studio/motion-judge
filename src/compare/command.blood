@@ -92,14 +92,15 @@ priv fn corner(p: Option<Place>) -> str { if p is .Some(r) { "${plain(r.px[0], 0
 pub fn summary(r: Report) -> str {
     let s = ""
     let n = r.differences.len()
-    if r.mode == "in_place" { s.push(if n == 0 { "no differences in place\n" } else { "$n blobs differ in place\n" }) }
+    if r.mode == "in_place" { s.push(if n == 0 { "no differences in place\n" } else { "$n part(s) differ in place\n" }) }
     else if n == 0 { s.push("no differences: ${r.matched} marks match\n") }
     else {
         let high: u64 = 0
         for d in r.differences { if d.severity == "high" { high += 1 } }
-        s.push("$n differences ($high high), ${r.causes.len()} shared causes; ${r.matched} marks matched\n")
+        s.push("$n difference(s), $high of them high, ${r.causes.len()} shared cause(s); ${r.matched} marks matched\n")
     }
-    if r.mode != "in_place" { s.push("the second stands ${signed(r.scroll_px, 2)} px down the page; ${r.out_of_view.len()} blocks out of the other's view\n") }
+    if r.mode != "in_place" && r.scroll_px != 0.0 { s.push("the second page is scrolled: it stands ${plain(r.scroll_px.abs(), 2)} px ${if r.scroll_px > 0.0 { "lower" } else { "higher" }}\n") }
+    if r.out_of_view.len() > 0 { s.push("${r.out_of_view.len()} part(s) are out of the other's view\n") }
     for c in r.causes {
         s.push("  cause ${c.n}  ${c.kind}: ${c.text}")
         if c.records.len() > 0 { s.push("  [#${c.records[0]}${if c.records.len() > 1 { " and ${c.records.len() - 1} more" } else { "" }}]") }

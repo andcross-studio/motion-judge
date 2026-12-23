@@ -14,7 +14,7 @@ check "the picture shows both pages side by side" "[ \"\$(od -An -tx1 -j16 -N8 d
 "$J" compare first.png first.png > same; check "a page against itself is clean" "[ $? = 0 ]"
 "$J" compare first.png second.png --region 0,0,1125,200 > same; check "outside the region nothing is reported" "[ $? = 0 ]"
 "$J" compare first.png second.png --ignore 0,300,1125,1000 > same; check "nor what is ignored" "[ $? = 0 ]"
-"$J" compare first.png second.png --in-place 0,700,1125,1000 > place; check "in place, the button differs" "[ $? = 1 ] && grep -q '1 blobs differ' place"
+"$J" compare first.png second.png --in-place 0,700,1125,1000 > place; check "in place, the button differs" "[ $? = 1 ] && grep -q '1 part(s) differ' place"
 echo no > bad.png; "$J" compare first.png bad.png 2> why; check "what is no picture can't be read" "[ $? = 2 ] && grep -q \"can't decode bad.png\" why"
 "$J" compare first.png 2> why; check "one picture is not enough" "[ $? = 2 ]"
 
