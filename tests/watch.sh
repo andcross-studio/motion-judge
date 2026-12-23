@@ -35,7 +35,7 @@ check "switched on, it is judged" "has switched backtrack && [ $(shown played.on
 check "off twice, back twice (switched on, and with the second clip's new ring)" "[ \"\$(gap switched off)\" = '2 0' ] && [ \"\$(gap switched back)\" = '2 0' ]"
 check "nothing else is found" "[ $(wc -l < out/findings.tsv) = 4 ]"
 check "the summary says it was missed" "grep -Eq '^loses: .* [0-9]+ MISSED in [0-9]+ gap.*not seen: [0-9.]+%' said"
-check "the summary says it was gone" "grep -q '^restarts: .*none missed.*not watched 2 time' said"
+check "the summary says it was gone" "grep -q '^restarts: .*not watched 2 time' said"
 check "the summary says who never came" "grep -q '^never: 0 pictures judged, none missed; its ring is GONE since' said"
 check "the summary says who is off" "grep -q '^switched: .*switched OFF 2 time.*it is OFF since' said"
 check "no picture is written" "[ -z \"\$(find out -type f ! -name '*.tsv')\" ]"

@@ -69,16 +69,39 @@ pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> Slept needs { Wait
 /// The number of the newest picture in a mapped page, as it is now; its low half, which is what the kernel compares.
 priv fn PageMap.newest(p: PageMap) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(p.addr + AT_NEWEST).read().to_u64() }
 
-/// A ring to stand by, and since when its simulator knows of us.
-pub struct Post { name: str, path: str, asked: std.sync.Atomic<u64> }
+/// How long a simulator publishes everything after a picture has woken somebody: 3 s, less a little for doubt.
+pub const KNOWS: u64 = 2_900_000_000
 
-pub fn Post.note(p: Post, now: u64) { p.asked.store(now, .Release) }
-pub fn Post.known(p: Post) -> u64 { p.asked.load(.Acquire) }
+/// A ring to stand by. `asked` is when a picture last woke us; `from` is the number of the picture with which that began: since then there
+/// was never a pause long enough for the simulator to forget us. 0 before the first.
+pub struct Post { name: str, path: str, asked: std.sync.Atomic<u64>, from: std.sync.Atomic<u64> }
+
+pub fn Post.new(name: str, path: str) -> Post { Post { name: name.clone(), path: path.clone(), asked: std.sync.Atomic.new(0u64), from: std.sync.Atomic.new(0u64) } }
+
+/// Picture `seq` woke us at `now`.
+priv fn Post.woken(p: Post, seq: u64, now: u64) {
+    let last = p.asked.load(.Acquire)
+    if last == 0 || now - last >= KNOWS { p.from.store(seq, .Release) }
+    p.asked.store(now, .Release)
+}
+
+priv fn Post.forget(p: Post) {
+    p.from.store(0, .Release)
+    p.asked.store(0, .Release)
+}
+
+/// Did the simulator know of us all the while from picture `seq` until `now`? In doubt, no.
+pub fn Post.known(p: Post, seq: u64, now: u64) -> bool {
+    let from = p.from.load(.Acquire)
+    let asked = p.asked.load(.Acquire)
+    from != 0 && from <= (seq & 0xffff_ffff) && (asked >= now || now - asked < KNOWS)
+}
 
 /// Does nothing but wait on every ring until `stop`. Reading and judging a picture takes a few ms, and one that is published just then
 /// wakes nobody: after a rest the simulator would hold the next second back. So somebody else is always asleep here. Has its own maps, and
 /// looks once a second which rings are there and which phones are switched off.
 pub fn stand_by(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs, std.Unsafe, WaitSys } {
+    let before: Vec<Option<(u64, u64, u64)>> = []
     while !stop.load(.Acquire) {
         let pages: Vec<PageMap> = Vec.new_linear<PageMap>()
         defer close_pages(move pages)
@@ -86,6 +109,7 @@ pub fn stand_by(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs {
         let files: Vec<Option<(u64, u64, u64)>> = []
         for k in 0..posts.len() {
             files.push(present(posts[k], off))
+            if k < before.len() && before[k] != files[k] { posts[k].forget() }           // another ring, with its own numbers
             if files[k].is_none() { continue }
             match move (try std.sys.Fs.open(posts[k].path, .Read)) {
                 .Ok(fd) => {
@@ -101,7 +125,7 @@ pub fn stand_by(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs {
             let at: Vec<(u64, u64)> = []
             for n in 0..pages.len() { at.push((pages[n].addr, if pages[n].addr == 0 { 0 } else { pages[n].newest() })) }
             match sleep_until_published(at, 250) {
-                .Woken { n } => posts[whose[n]].note(std.sys.Clock.now()),
+                .Woken { n } => posts[whose[n]].woken(at[n].1 + 1, std.sys.Clock.now()),
                 .Over => {}
                 .Cannot => std.sys.Clock.sleep(std.time.millis(100)),
             }
@@ -114,6 +138,7 @@ pub fn stand_by(posts: Vec<Post>, off: str, stop: std.sync.Atomic<bool>) needs {
                 if !same { break }
             }
         }
+        before = files.clone()
     }
 }
 
@@ -136,3 +161,19 @@ pub fn PageMap.wake(p: PageMap) -> i64 needs { WaitSys } {
     WaitSys.wake(nr, p.addr + AT_NEWEST, 1, 0x7fff_ffff)
 }
 pub fn PageMap.address(p: PageMap) -> u64 { p.addr }
+
+test "what the simulator left out is only harmless while it knew of us all the time" {
+    let s: u64 = 1_000_000_000
+    let p = Post.new("phone", "ring")
+    assert !p.known(1, 10 * s)                    // nobody has been woken yet
+    p.woken(7, 10 * s)
+    assert p.known(7, 11 * s)                     // from the picture that woke us on
+    assert !p.known(6, 11 * s)                    // before it: held back, perhaps
+    p.woken(60, 12 * s)
+    assert p.known(7, 14 * s)                     // each wake-up makes it 3 s longer
+    assert !p.known(60, 15 * s)                   // but no more than that
+    p.woken(63, 20 * s)
+    assert !p.known(62, 20 * s) && p.known(63, 20 * s)       // after a pause it starts again
+    p.forget()
+    assert !p.known(63, 20 * s)                   // a new ring has its own numbers
+}
