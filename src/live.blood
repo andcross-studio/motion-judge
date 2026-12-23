@@ -46,9 +46,10 @@ pub fn Live.picture(mut v: Live, small: [u8], ms: f64) {
 /// The findings that are certain by now.
 pub fn Live.take(mut v: Live) -> Vec<motion_judge.Event> { v.judge.take() }
 
-/// Ends this stretch, because pictures were missed or the watching is over, and starts afresh: nothing is judged across a gap.
-pub fn Live.cut(mut v: Live) -> Vec<motion_judge.Event> {
-    v.judge.finish()
+/// Ends this stretch, because pictures were missed or the watching is over, and starts afresh: nothing is judged across a gap. The
+/// last picture was shown until `until`, ms; 0 when nobody knows.
+pub fn Live.cut(mut v: Live, until: f64) -> Vec<motion_judge.Event> {
+    v.judge.finish(until)
     let last = v.judge.take()
     v.judge = motion_judge.Judge.new(v.ys)
     v.pics.clear()

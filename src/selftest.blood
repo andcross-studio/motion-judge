@@ -46,7 +46,7 @@ pub fn same_live(f: Film, v: Verdict) -> bool {
         if t % 7 == 6 { got.append_move(live.take()) }
     }
     let moved = live.moved()
-    got.append_move(live.cut())
+    got.append_move(live.cut(f.end))
     got.sort_by { a, b => a.frame.cmp(b.frame).then(a.kind.cmp(b.kind)) }
     let want = v.events.clone()
     want.sort_by { a, b => a.frame.cmp(b.frame).then(a.kind.cmp(b.kind)) }

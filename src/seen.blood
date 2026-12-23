@@ -33,13 +33,13 @@ pub fn found_what_it_saw(video: str, written: Written, name: str, first: u64, mu
             continue
         }
         if cut {
-            add_findings(part, start, mut want)
+            add_findings(part, 0.0, start, mut want)
             part = motion_judge.Film.new(film.h)
         }
         part.add(film.g[t].view_of(), film.at[t])
         last = ms
     }
-    add_findings(part, start, mut want)
+    add_findings(part, film.end, start, mut want)
     let got: Vec<motion_judge.golden.Finding> = []
     for line in written.findings.lines() {
         let f = line.split("\t")
@@ -56,9 +56,9 @@ priv fn millis_of(stamp: str) -> f64 {
     try { std.time.parse_rfc3339(stamp)?.ns.to_f64() / 1_000_000.0 } catch { std.Malformed { .. } => 0.0 }
 }
 
-priv fn add_findings(part: motion_judge.Film, start: f64, mut want: Vec<motion_judge.golden.Finding>) needs { std.tasks.Tasks } {
+priv fn add_findings(part: motion_judge.Film, until: f64, start: f64, mut want: Vec<motion_judge.golden.Finding>) needs { std.tasks.Tasks } {
     if part.g.len() == 0 { return }
-    for e in motion_judge.judge(motion_judge.tracks(part), part.at).events {
+    for e in motion_judge.judge(motion_judge.tracks(part), part.at, until).events {
         if e.kind != "freeze" { want.push(motion_judge.golden.Finding { kind: e.kind.clone(), ms: (start + e.ms.to_f64()).to_i64(), y: e.y.to_i64(), bottom: e.bottom.to_i64() }) }
     }
 }

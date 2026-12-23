@@ -18,7 +18,7 @@ pub struct Event {
     bottom: u64
     rest: u64                      // for a jump or backtrack: how many other bands moved on as before at that moment, and how fast
     rest_speed: f64
-    uneven: bool                   // did the pictures around it come unevenly?
+    pace: str                      // how the pictures around it came: "even", "uneven", or "still" when nothing moved before and after
 }
 
 pub struct Verdict {
@@ -93,6 +93,7 @@ pub struct Judge {
     priv open: Vec<Event>          // found, but others may still join them
     priv cuts: Vec<i64>
     priv moving: u64
+    priv until: f64                // until when the last picture was shown, once that is known
 }
 
 /// A step is decided once this many pictures follow it: a flash is over within 8, and must be quiet for 4 more.
@@ -100,9 +101,13 @@ priv const AHEAD: u64 = 13
 /// How many decided steps are kept behind the next one, and how many pile up before the rest is dropped.
 priv const BEHIND: u64 = 32
 priv const PILE: u64 = 512
+/// How long nothing may have moved before a leap, and after it, ms. After it for longer: when a busy machine drops the first pictures of a
+/// drag, the page leaps too, but then it moves on (the longest such pause in 267 recordings was 1.1 s).
+priv const REST: f64 = 300.0
+priv const STAYS: f64 = 1500.0
 
 pub fn Judge.new(ys: Vec<u64>) -> Judge {
-    Judge { ys: ys.clone(), base: 0, n: 0, steps: [], at: [], dt: [], sh: [], speed: [], next: 0, flash_from: Vec.filled(ys.len(), 1), open: [], cuts: [], moving: 0 }
+    Judge { ys: ys.clone(), base: 0, n: 0, steps: [], at: [], dt: [], sh: [], speed: [], next: 0, flash_from: Vec.filled(ys.len(), 1), open: [], cuts: [], moving: 0, until: 0.0 }
 }
 
 /// The bands' raw change at step `t`, for whoever looks for the picture in which a band is as it was before.
@@ -125,7 +130,7 @@ pub fn Judge.push(mut j: Judge, move step: Step, ms: f64) {
     j.at.push(ms)
     j.dt.push(dt)
     j.n += 1
-    while j.next + AHEAD < j.n { j.decide() }
+    while j.next + AHEAD < j.n && (j.steps[j.next - j.base].leap.bands == 0 || ms - j.at[j.next - j.base] >= STAYS) { j.decide() }
     if j.steps.len() >= PILE { j.forget() }
 }
 
@@ -142,7 +147,7 @@ priv fn Judge.forget(mut j: Judge) {
 }
 
 priv fn Judge.found(mut j: Judge, t: u64, kind: str, size: f64, y: u64, text: str) {
-    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND, rest: 0, rest_speed: 0.0, uneven: j.uneven(t) })
+    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND, rest: 0, rest_speed: 0.0, pace: if j.uneven(t) { "uneven" } else { "even" } })
 }
 
 /// Did the pictures around step `t` come unevenly: one after 30 ms or more, and nearly twice as long as another? Then a page that leaps may
@@ -164,7 +169,10 @@ priv fn Judge.decide(mut j: Judge) {
         if t >= j.flash_from[i] && t + 1 < j.n { j.flash(t, i) }
         if t >= 3 && t + 3 < j.n { j.lurch(t, i) }
     }
-    if t >= 1 { j.pop(t) }
+    if t >= 1 {
+        j.leap(t)
+        j.pop(t)
+    }
     if t >= 4 && t + 3 < j.n { j.freeze(t) }
     j.next = t + 1
 }
@@ -244,6 +252,33 @@ priv fn Judge.lurch(mut j: Judge, t: u64, i: u64) {
     }
 }
 
+/// A page at rest is somewhere else in the next picture, and rests again. The other rules look at speed, and after a rest a leap of any
+/// length is slow: it is divided by the time the page had rested.
+priv fn Judge.leap(mut j: Judge, t: u64) {
+    let b = j.base
+    let l = j.steps[t - b].leap
+    if l.bands == 0 || j.at[t - b] - j.at[0] < REST { return }
+    if std.num.max(j.until, j.at[j.at.len() - 1]) - j.at[t - b] < STAYS { return }         // nobody knows whether it rested afterwards
+    for e in j.open {
+        if e.frame == t && e.kind == "jump" { return }                                     // found already, among other movement
+    }
+    for q in b..j.n {
+        let away = j.at[q - b] - j.at[t - b]
+        if q == t || q == 0 || away <= -REST || away >= STAYS { continue }
+        if j.steps[q - b].leap.bands > 0 { return }
+        let moving: u64 = 0
+        for x in j.steps[q - b].sh {
+            if !x.is_nan() && x.abs() >= 1.0 { moving += 1 }
+        }
+        if moving >= 2 { return }
+    }
+    j.found(t, "jump", l.shift.abs(), l.top, "${signed(l.shift)} pt in one picture; the page rested before and after")
+    let last = j.open.len() - 1
+    j.open[last].bands = l.bands
+    j.open[last].bottom = l.bottom
+    j.open[last].pace = "still"
+}
+
 /// A large part replaced in one frame: a pop in the middle of a movement; otherwise a cut (a tab or a page changed), and meant.
 priv fn Judge.pop(mut j: Judge, t: u64) {
     let b = j.base
@@ -285,8 +320,9 @@ priv fn Judge.freeze(mut j: Judge, t: u64) {
     if before >= 2 && after >= 1 && sign(was) == sign(is_now) { j.found(t, "freeze", j.dt[t - b], 0, "${plain(j.dt[t - b])} ms still in the middle of a movement") }
 }
 
-/// Decides what is left: no more pictures come.
-pub fn Judge.finish(mut j: Judge) {
+/// Decides what is left: no more pictures come. The last one was shown until `until`, ms; 0 when nobody knows.
+pub fn Judge.finish(mut j: Judge, until: f64) {
+    j.until = until
     while j.next < j.n { j.decide() }
 }
 
@@ -305,7 +341,7 @@ pub fn Judge.take(mut j: Judge) -> Vec<Event> {
             all[n - 1].bottom = std.num.max(all[n - 1].bottom, e.bottom)
             all[n - 1].y = std.num.min(all[n - 1].y, e.y)
             all[n - 1].size = std.num.max(all[n - 1].size, e.size)
-            if e.uneven { all[n - 1].uneven = true }
+            if e.pace == "uneven" { all[n - 1].pace = "uneven" }
         } else if !over && e.frame + 3 >= j.next {
             waits = e.kind.clone()
             left.push(e.clone())
@@ -322,11 +358,12 @@ pub fn Judge.take(mut j: Judge) -> Vec<Event> {
     out
 }
 
-pub fn judge(tr: Tracks, times: Vec<f64>) -> Verdict {
+/// Judges a whole recording, whose last picture was shown until `until`, ms.
+pub fn judge(tr: Tracks, times: Vec<f64>, until: f64) -> Verdict {
     let n = times.len()
     let j = Judge.new(tr.ys)
     for t in 0..n { j.push(tr.steps[t].clone(), times[t]) }
-    j.finish()
+    j.finish(until)
     let events = j.take()
     events.sort_by { a, b => a.frame.cmp(b.frame) }
     Verdict { frames: n, seconds: (times[n - 1] - times[0]) / 1000.0, moving: j.moving, cuts: j.cuts.clone(), events }

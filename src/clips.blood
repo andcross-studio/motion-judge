@@ -19,7 +19,8 @@ pub struct Clip {
 priv const WORDS: str = "In the beginning was the Word and the Word was with God and the Word was God He was with God in the beginning Through Him all things were made and without Him nothing was made that has been made"
 
 /// A long page of text.
-priv fn page() -> Canvas {
+/// With `mixed` no two lines are the same; otherwise the page repeats itself every 180 pt.
+priv fn page(mixed: bool) -> Canvas {
     let c = Canvas.new(W, 3000, 1, 250)
     let words = WORDS.split(" ")
     let k: u64 = 0
@@ -27,7 +28,7 @@ priv fn page() -> Canvas {
     while y < 2980 {
         let x: u64 = 16
         while x < W - 90 {
-            let word = words[k % words.len()]
+            let word = words[(if mixed { k * k * 7 + k / 5 } else { k }) % words.len()]
             c.text(word, x, y, 1.5, Ink.grey(20))
             x += text_width(word, 1.5) + 9
             k += 1
@@ -48,12 +49,20 @@ priv fn view_at(p: Canvas, y: u64) -> Vec<u8> {
 priv fn scroll(p: Canvas, fault: str, uneven: bool) -> Clip {
     let frames: Vec<Vec<u8>> = []
     let place: f64 = 300.0
-    for t in 0..90u64 {
+    let long = fault == "leap" || fault == "leap-far" || fault == "late-start"
+    for t in 0..(if long { 150u64 } else { 90u64 }) {
         let u = (t.to_f64() - 40.0) / 22.0
         let v = 9.0 * (0.0 - u * u).exp()
         if fault == "jump" && t == 45 { v += 40.0 }
         if fault == "backtrack" && t == 45 { v = -7.0 }
         if fault == "freeze" && t >= 45 && t < 52 { v = 0.0 }
+        // the page has come to rest; then it is somewhere else, and stays there, or it was only the first step of a movement
+        if fault == "leap" || fault == "leap-far" || fault == "late-start" {
+            let w = (t.to_f64() - 12.0) / 5.0
+            v = if t > 24 { 0.0 } else { 9.0 * (0.0 - w * w).exp() }
+            if t == 45 { v = if fault == "leap-far" { 160.0 } else if fault == "leap" { 60.0 } else { 20.0 } }
+            if fault == "late-start" && t > 85 && t < 115 { v = 6.0 }
+        }
         place += v
         let c = Canvas { w: W, h: CLIP_H, depth: 1, px: view_at(p, whole(place).to_u64()) }
         c.fill(0, 600, W, 680, Ink.grey(20))
@@ -92,7 +101,7 @@ priv fn tap(p: Canvas, name: str, want: str, answer: u64) -> Clip {
 }
 
 pub fn clips() -> Vec<Clip> {
-    let p = page()
+    let p = page(false)
     let out: Vec<Clip> = []
     for fault in ["", "flash", "jump", "backtrack", "freeze", "pop"] {
         out.push(scroll(p, fault, false))
@@ -102,6 +111,12 @@ pub fn clips() -> Vec<Clip> {
     let part = scroll(p, "jump-part", false)
     part.want = "jump"
     out.push(move part)
+    let other = page(true)
+    for name in ["leap", "leap-far", "late-start"] {
+        let c = scroll(other, name, false)
+        c.want = if name == "late-start" { "" } else { "jump" }
+        out.push(move c)
+    }
     let blink = scroll(p, "backtrack-part", false)
     blink.want = "backtrack"
     out.push(move blink)

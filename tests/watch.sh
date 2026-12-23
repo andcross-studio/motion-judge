@@ -7,7 +7,7 @@ export BLOOD_THREADS=1      # the waiting threads must not depend on it
 HERE=$(cd "$(dirname "$0")" && pwd); cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out-* out4 out5 out6 out7 out9 off r w l n s q p a b b1 b2 c1 c2 c3 said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out-* out4 out5 out6 out7 out9 off r w l n s q p a b b1 b2 c1 c2 c3 c4 said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2> played.first; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
@@ -53,15 +53,16 @@ mkdir -p out6; cp out5/findings.tsv out6/ 2>/dev/null; : > out6/gaps.tsv
 check "without the gap in the log that would be noticed" "! seen blind flash played.blind out6"
 # A page that stands still for a moment and then catches up in one leap is the machine's doing; one that leaps between even pictures isn't.
 ffmpeg -v error -y -i clips/smooth.mp4 -vf "select='not(between(n,42,45))',setpts='if(lte(N,40),N,N+3)/60/TB'" -fps_mode passthrough -c:v ffv1 stall.mkv
-"$J" --watch stalls="$T/c1" leaps="$T/c2" part="$T/c3" --out out7 --seconds 8 --min-free 0 > said7 & watcher=$!
+"$J" --watch stalls="$T/c1" leaps="$T/c2" part="$T/c3" rested="$T/c4" --out out7 --seconds 10 --min-free 0 > said7 & watcher=$!
 "$J" --play stall.mkv "$T/c1" 2> played.stalls & one=$!; "$J" --play clips/jump.mp4 "$T/c2" 2> played.leaps & two=$!
-"$J" --play clips/jump-part.mp4 "$T/c3" 2> played.part; wait $one $two $watcher
+"$J" --play clips/jump-part.mp4 "$T/c3" 2> played.part & three=$!; "$J" --play clips/leap-far.mp4 "$T/c4" 2> played.rested; wait $one $two $three $watcher
 paced() { awk -F'\t' -v n="$1" -v p="$2" '$2 == n && $3 == "jump" { c++; if ($10 != p) bad = 1 } END { exit bad || (need && !c) }' need="$3" out7/findings.tsv; }
 strict=0; [ "$(uname)" = Linux ] && strict=1      # (a slow Mac may miss the very picture)
+check "a page at rest that leaps is found, however far" "paced rested still $strict && seen rested leap-far played.rested out7"
 check "a page that catches up after a stall is uneven pace" "paced stalls uneven $strict"
 if [ $strict = 1 ]; then
   check "one that leaps between even pictures is a jump" "paced leaps even 1"
-  check "the table leads with the part that jumped, then the page, then uneven pace" "[ \"\$(sed -n '/^times/,\$p' said7 | cut -f4 | tr '\n' '|')\" = 'kind|jump, the rest moved on|jump|uneven pace|' ]"
+  check "the table leads with the page that had rested and the part that jumped, then the page, then uneven pace" "[ \"\$(sed -n '/^times/,\$p' said7 | cut -f4 | tr '\n' '|')\" = 'kind|jump, the page had rested|jump, the rest moved on|jump|uneven pace|' ]"
   check "and it says how often the pace was uneven" "grep -q '^stalls: uneven pace 1 time(s) in [0-9]* moving pictures' said7"
 fi
 # Repeated pictures are counted as such; pictures held back while the watcher sleeps are a gap.
