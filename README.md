@@ -10,14 +10,15 @@ It works on a recording from anything: iOS, Android, web or desktop. It judges *
 
 ![Ten pictures of one upward drag, with an orange ring where the finger was. In the ninth the panels have sprung back down.](examples/finger.png)
 
-A real bug it found. The finger drags a panel up to the top and the panels follow it. At the end, as the finger lets go,
-they all spring back. The tool said:
+A real bug it found. The finger drags a panel up to the top and the panels follow it. Near the end they stop following, and as
+the finger lets go they all spring back. The tool said:
 
 ```
-FINDINGS up.mp4: 229 frames, 104 moving, 2 finding(s)
+FINDINGS up.mp4: 229 frames, 94 moving, 1 finding(s)
      6000 ms  unmoved   the finger went -26 pt in 300 ms and nothing moved
-     6450 ms  wrong-way the finger went -26 pt, the screen +406 pt
 ```
+
+It reports the stop. The spring back is only in the picture: once the finger lets go, a panel may move by itself.
 
 (The picture is cropped. It counts from the start of the drag, the text from the start of the video. The tool lines up the
 finger with the video by estimate, so the ring can be a few frames off: here it is still drawn just after the finger let go.)
@@ -118,10 +119,10 @@ motion-judge flash.mp4 --json
 ```
 
 ```json
-{"schema": "motion-judge/1", "videos": [{"video": "flash.mp4", "result": "findings", "frames": 77, "events": [{"ms": 733, "kind": "flash", "text": "50 ms"}]}]}
+{"schema": "motion-judge/1", "videos": [{"video": "flash.mp4", "result": "findings", "frames": 77, "seconds": 1.4, "moving_frames": 59, "cuts_ms": [], "events": [{"frame": 43, "ms": 750, "kind": "flash", "size": 0.99, "y": 620, "text": "50 ms", "bands": 2, "bottom": 668}]}]}
 ```
 
-(Shortened: there are more fields.) `result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
+`result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
 in `finger`.
 
 | Exit code | Means |
@@ -142,6 +143,10 @@ ffmpeg decodes the video, shrinks it and makes it grey. Everything else is [Bloo
 dependency: [film.blood](src/film.blood) reads the pictures and when each was shown, [tracks.blood](src/tracks.blood) finds the
 shifts, [judge.blood](src/judge.blood) and [follow.blood](src/follow.blood) hold the rules, and [draw.blood](src/draw.blood)
 draws the pictures.
+
+## Coming from the Python version
+
+The command line, exit codes and files are the same. Reported times are one frame later: they used to be one frame too early.
 
 ## Building it
 
