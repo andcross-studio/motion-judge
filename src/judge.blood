@@ -18,6 +18,7 @@ pub struct Event {
     bottom: u64
     rest: u64                      // for a jump or backtrack: how many other bands moved on as before at that moment, and how fast
     rest_speed: f64
+    uneven: bool                   // did the pictures around it come unevenly?
 }
 
 pub struct Verdict {
@@ -141,7 +142,19 @@ priv fn Judge.forget(mut j: Judge) {
 }
 
 priv fn Judge.found(mut j: Judge, t: u64, kind: str, size: f64, y: u64, text: str) {
-    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND, rest: 0, rest_speed: 0.0 })
+    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND, rest: 0, rest_speed: 0.0, uneven: j.uneven(t) })
+}
+
+/// Did the pictures around step `t` come unevenly: one after 30 ms or more, and nearly twice as long as another? Then a page that leaps may
+/// only be catching up.
+priv fn Judge.uneven(j: Judge, t: u64) -> bool {
+    let least = std.f64.INFINITY
+    let most: f64 = 0.0
+    for q in back_from(t, 3, 1)..std.num.min(t + 4, j.n) {
+        least = std.num.min(least, j.dt[q - j.base])
+        most = std.num.max(most, j.dt[q - j.base])
+    }
+    most >= 30.0 && most >= 1.8 * least
 }
 
 /// Every rule at the next step.
@@ -246,7 +259,10 @@ priv fn Judge.pop(mut j: Judge, t: u64) {
     for q in back_from(t, 5, 1)..std.num.min(t + 6, j.n) {
         if j.speed[q - b].abs() >= MOVE { near += 1 }
     }
-    if near >= 3 { j.found(t, "pop", lost, j.ys[worst], "${plain(lost * 100.0)}% of the screen replaced in one frame, mid-movement") }
+    if near >= 3 {
+        j.found(t, "pop", lost, j.ys[worst], "${plain(lost * 100.0)}% of the screen replaced in one frame, mid-movement")
+        if t >= 3 && t + 3 < j.n { j.tell_others(t) }
+    }
     else { j.cuts.push(whole(j.at[t - b])) }
 }
 
@@ -289,6 +305,7 @@ pub fn Judge.take(mut j: Judge) -> Vec<Event> {
             all[n - 1].bottom = std.num.max(all[n - 1].bottom, e.bottom)
             all[n - 1].y = std.num.min(all[n - 1].y, e.y)
             all[n - 1].size = std.num.max(all[n - 1].size, e.size)
+            if e.uneven { all[n - 1].uneven = true }
         } else if !over && e.frame + 3 >= j.next {
             waits = e.kind.clone()
             left.push(e.clone())
@@ -299,7 +316,7 @@ pub fn Judge.take(mut j: Judge) -> Vec<Event> {
     for e in all {
         if e.bands < needed(e.kind) { continue }
         let whole_event = e.clone()
-        if e.rest >= needed(e.kind) { whole_event.text.push("; ${e.rest} other bands moved on normally (${signed(e.rest_speed)} pt)") }
+        if e.kind != "pop" && e.rest >= needed(e.kind) { whole_event.text.push("; ${e.rest} other bands moved on normally (${signed(e.rest_speed)} pt)") }
         out.push(move whole_event)
     }
     out

@@ -154,6 +154,9 @@ motion-judge --watch --table watched
   `switched-off/phone-1` exists, that phone is left alone.
 - A gap is never judged across, and the summary always names it: pictures missed, pictures held back, and rings that were gone.
 - `freeze` is left out, because a simulator's timing is not a phone's.
+- The table leads with what counts on any machine: a part that jumps while the rest moves on, `flash` and `backtrack`. When the whole page
+  leaps and the pictures around it came unevenly, it is listed last, as uneven pace: mostly a busy machine catching up. Much of it means
+  that motion can't be judged there.
 
 ## How it works
 
