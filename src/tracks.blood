@@ -72,11 +72,31 @@ priv fn has_detail(b: [u8], b0: u64) -> bool { scaled_spread(b, b0, BAND) >= 36 
 
 /// The bands of the step from picture `t - 1` to picture `t`.
 priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
+    if t == 0 { return Step.none(ys.len()) }
+    let out = step_between(g[t - 1].view_of(), g[t].view_of(), h, ys)
+    for i in 0..ys.len() {
+        if out.raw[i] <= 0.12 { continue }
+        for k in 1..9u64 {
+            if t + k >= g.len() { break }
+            if looks_same(g[t - 1].view_of(), g[t + k].view_of(), ys[i]) {
+                out.back[i] = k
+                break
+            }
+        }
+    }
+    out
+}
+
+/// The step of a first picture: nothing is known.
+pub fn Step.none(n: u64) -> Step { Step { sh: Vec.filled(n, NAN), un: Vec.filled(n, 0.0), raw: Vec.filled(n, 0.0), back: Vec.filled(n, 0) } }
+
+/// Is the band at `y` the same in both pictures?
+pub fn looks_same(a: [u8], b: [u8], y: u64) -> bool { count_over(a, b, y * STRIDE, (y + BAND) * STRIDE, 24).to_f64() / SIZE < 0.02 }
+
+/// The bands of the step from picture `a` to picture `b`, all but `back`.
+pub fn step_between(a: [u8], b: [u8], h: u64, ys: [u64]) -> Step {
     let n = ys.len()
-    let out = Step { sh: Vec.filled(n, NAN), un: Vec.filled(n, 0.0), raw: Vec.filled(n, 0.0), back: Vec.filled(n, 0) }
-    if t == 0 { return out }
-    let a = g[t - 1].view_of()
-    let b = g[t].view_of()
+    let out = Step.none(n)
     if count_over(a, b, 0, h * STRIDE, 5) == 0 {
         for i in 0..n { out.sh[i] = 0.0 }
         return out
@@ -88,15 +108,6 @@ priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
         let b0 = y * STRIDE
         let raw = count_over(a, b, b0, b0 + BAND * STRIDE, 24).to_f64() / SIZE
         out.raw[i] = raw
-        if raw > 0.12 {
-            for k in 1..9u64 {
-                if t + k >= g.len() { break }
-                if count_over(a, g[t + k].view_of(), b0, b0 + BAND * STRIDE, 24).to_f64() / SIZE < 0.02 {
-                    out.back[i] = k
-                    break
-                }
-            }
-        }
         let detail = has_detail(b, b0)
         if raw < 0.002 {
             if detail { out.sh[i] = 0.0 }      // a blank band says nothing about movement
@@ -150,14 +161,20 @@ priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
     out
 }
 
-/// Every step of a film, several at a time.
-pub fn tracks(f: Film) -> Tracks needs { std.tasks.Tasks } {
+/// The top of each band of a screen `h` high.
+pub fn bands_of(h: u64) -> Vec<u64> {
     let ys: Vec<u64> = []
     let y = TOP
-    while y + BAND < f.h {
+    while y + BAND < h {
         ys.push(y)
         y += BAND
     }
+    ys
+}
+
+/// Every step of a film, several at a time.
+pub fn tracks(f: Film) -> Tracks needs { std.tasks.Tasks } {
+    let ys = bands_of(f.h)
     let g = f.g.view_of()
     let h = f.h
     let bands = ys.view_of()

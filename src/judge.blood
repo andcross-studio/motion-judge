@@ -6,6 +6,7 @@ const MOVE: f64 = 1.5
 /// One 60th of a second, ms.
 const TICK: f64 = 16.7
 
+@derive(Eq)
 pub struct Event {
     frame: u64
     ms: i64
@@ -59,70 +60,7 @@ pub fn common_shift(sh: Vec<f64>, least: f64) -> f64 {
     if moved.len() >= 2 { median(move moved) } else { 0.0 }
 }
 
-/// `hi` or the end of a list, whichever comes first.
-priv fn upto(hi: u64, n: u64) -> u64 { std.num.min(hi, n) }
 priv fn back_from(t: u64, by: u64, least: u64) -> u64 { if t >= by + least { t - by } else { least } }
-
-priv fn found(mut ev: Vec<Event>, at: [f64], t: u64, kind: str, size: f64, y: u64, text: str) {
-    ev.push(Event { frame: t, ms: whole(at[t]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND })
-}
-
-/// A band that is standing still changes and changes back within 130 ms.
-priv fn flashes(tr: Tracks, at: [f64], i: u64, mut ev: Vec<Event>) {
-    let n = at.len()
-    let t: u64 = 1
-    while t + 1 < n {
-        let k = tr.steps[t].back[i]
-        if tr.steps[t].raw[i] > 0.12 && k > 0 && at[t + k] - at[t] <= 130.0 {
-            let quiet = true
-            for q in back_from(t, 4, 1)..t {
-                if tr.steps[q].raw[i] >= 0.02 { quiet = false }
-            }
-            for q in upto(t + k + 1, n)..upto(t + k + 5, n) {
-                if tr.steps[q].raw[i] >= 0.02 { quiet = false }
-            }
-            if quiet {
-                found(mut ev, at, t, "flash", tr.steps[t].raw[i], tr.ys[i], "${plain(at[t + k] - at[t])} ms")
-                t += k
-            }
-        }
-        t += 1
-    }
-}
-
-/// A band moves far more in one frame than around it, or against its own direction. `s` is its speed at each step.
-priv fn lurches(s: [f64], at: [f64], y: u64, mut ev: Vec<Event>) {
-    let n = s.len()
-    let t: u64 = 3
-    while t + 3 < n {
-        let v = s[t]
-        if !v.is_nan() {
-            let near: Vec<f64> = []
-            for q in t - 3..t + 4 {
-                if q != t && !s[q].is_nan() { near.push(s[q]) }
-            }
-            if near.len() >= 5 {
-                let most: f64 = 0.0
-                for x in near { most = std.num.max(most, x.abs()) }
-                let usual = median(near.clone())
-                if v.abs() > 12.0 && (v - usual).abs() > 10.0 && v.abs() > 3.0 * std.num.max(most, 1.0) {
-                    found(mut ev, at, t, "jump", v.abs(), y, "${signed(v)} pt a frame; ${signed(usual)} around it")
-                } else if v.abs() >= 2.0 && usual.abs() >= MOVE && sign(v) != sign(usual) {
-                    let moving: f64 = 0.0
-                    let along: f64 = 0.0
-                    for x in near {
-                        if x.abs() >= MOVE {
-                            moving += 1.0
-                            if sign(x) == sign(usual) { along += 1.0 }
-                        }
-                    }
-                    if moving > 0.0 && along / moving > 0.8 { found(mut ev, at, t, "backtrack", v.abs(), y, "${signed(v)} pt against ${signed(usual)}") }
-                }
-            }
-        }
-        t += 1
-    }
-}
 
 priv fn share_over(xs: Vec<f64>, least: f64) -> f64 {
     if xs.len() == 0 { return 0.0 }
@@ -133,115 +71,210 @@ priv fn share_over(xs: Vec<f64>, least: f64) -> f64 {
     n.to_f64() / xs.len().to_f64()
 }
 
-/// A large part replaced in one frame: a pop in the middle of a movement; otherwise a cut (a tab or a page changed), and meant.
-priv fn pops(tr: Tracks, at: [f64], speed: [f64], mut ev: Vec<Event>, mut cuts: Vec<i64>) {
-    let n = at.len()
-    for t in 1..n {
-        let lost = share_over(tr.steps[t].un, 0.15)
-        if lost <= 0.22 { continue }
-        let fade = std.num.max(share_over(tr.steps[back_from(t, 1, 1)].un, 0.05), share_over(tr.steps[std.num.min(n - 1, t + 1)].un, 0.05))
-        if fade >= lost * 0.5 { continue }
-        let worst: u64 = 0
-        for i in 1..tr.ys.len() {
-            if tr.steps[t].un[i] > tr.steps[t].un[worst] { worst = i }
-        }
-        let near: u64 = 0
-        for q in back_from(t, 5, 1)..upto(t + 6, n) {
-            if speed[q].abs() >= MOVE { near += 1 }
-        }
-        if near >= 3 { found(mut ev, at, t, "pop", lost, tr.ys[worst], "${plain(lost * 100.0)}% of the screen replaced in one frame, mid-movement") }
-        else { cuts.push(whole(at[t])) }
-    }
-}
-
-/// The picture stands still for 80 ms or more between two stretches of the same movement.
-priv fn freezes(at: [f64], dt: [f64], speed: [f64], mut ev: Vec<Event>) {
-    let n = at.len()
-    let t: u64 = 4
-    while t + 3 < n {
-        if dt[t] >= 80.0 {
-            let before: u64 = 0
-            let after: u64 = 0
-            let was: f64 = 0.0
-            let is_now: f64 = 0.0
-            for q in t - 3..t {
-                was += speed[q]
-                if speed[q].abs() >= MOVE { before += 1 }
-            }
-            for q in t..t + 3 {
-                is_now += speed[q]
-                if speed[q].abs() >= MOVE { after += 1 }
-            }
-            if before >= 2 && after >= 1 && sign(was) == sign(is_now) { found(mut ev, at, t, "freeze", dt[t], 0, "${plain(dt[t])} ms still in the middle of a movement") }
-        }
-        t += 1
-    }
-}
-
 /// How many bands must agree on a kind of fault: a real jump carries the whole pane.
 priv fn needed(kind: str) -> u64 { if kind == "pop" || kind == "freeze" { 1 } else if kind == "flash" { 2 } else { 4 } }
 
-/// One event per fault: bands that report the same kind within 3 frames are one.
-priv fn joined(move ev: Vec<Event>) -> Vec<Event> {
-    ev.sort_by { a, b => a.kind.cmp(b.kind).then(a.frame.cmp(b.frame)).then(a.y.cmp(b.y)) }
-    let all: Vec<Event> = []
-    for e in ev {
-        let p: u64 = 0
-        while p < all.len() {
-            let gap = if all[p].frame > e.frame { all[p].frame - e.frame } else { e.frame - all[p].frame }
-            if all[p].kind == e.kind && gap <= 3 { break }
-            p += 1
-        }
-        if p == all.len() {
-            all.push(e.clone())
-            continue
-        }
-        all[p].bands += 1
-        all[p].bottom = std.num.max(all[p].bottom, e.bottom)
-        all[p].y = std.num.min(all[p].y, e.y)
-        all[p].size = std.num.max(all[p].size, e.size)
+/// Judges a recording picture by picture, so it need not be over. It keeps numbers only, and of those the last few hundred steps.
+/// Steps count from 0 at the first picture; `base` is the number of the oldest one kept.
+pub struct Judge {
+    priv ys: Vec<u64>
+    priv base: u64
+    priv n: u64
+    priv steps: Vec<Step>
+    priv at: Vec<f64>
+    priv dt: Vec<f64>
+    priv sh: Vec<Vec<f64>>         // points per 60th of a second, whatever the recording's spacing
+    priv speed: Vec<f64>
+    priv next: u64                 // the first step not decided yet
+    priv flash_from: Vec<u64>      // by band: a flash's own steps are not looked at again
+    priv open: Vec<Event>          // found, but others may still join them
+    priv cuts: Vec<i64>
+    priv moving: u64
+}
+
+/// A step is decided once this many pictures follow it: a flash is over within 8, and must be quiet for 4 more.
+priv const AHEAD: u64 = 13
+/// How many decided steps are kept behind the next one, and how many pile up before the rest is dropped.
+priv const BEHIND: u64 = 32
+priv const PILE: u64 = 512
+
+pub fn Judge.new(ys: Vec<u64>) -> Judge {
+    Judge { ys: ys.clone(), base: 0, n: 0, steps: [], at: [], dt: [], sh: [], speed: [], next: 0, flash_from: Vec.filled(ys.len(), 1), open: [], cuts: [], moving: 0 }
+}
+
+/// The bands' raw change at step `t`, for whoever looks for the picture in which a band is as it was before.
+pub fn Judge.raw(j: Judge, t: u64) -> Vec<f64> { j.steps[t - j.base].raw.clone() }
+pub fn Judge.back(j: Judge, t: u64, i: u64) -> u64 { j.steps[t - j.base].back[i] }
+pub fn Judge.set_back(mut j: Judge, t: u64, i: u64, k: u64) { j.steps[t - j.base].back[i] = k }
+pub fn Judge.count(j: Judge) -> u64 { j.n }
+pub fn Judge.moved(j: Judge) -> u64 { j.moving }
+
+/// Takes the next picture's step, shown at `ms`.
+pub fn Judge.push(mut j: Judge, move step: Step, ms: f64) {
+    let dt = std.num.max(if j.n == 0 { TICK } else { ms - j.at[j.at.len() - 1] }, 8.0)
+    let row: Vec<f64> = []
+    for x in step.sh { row.push(x / (dt / TICK)) }
+    let v = common_shift(row, MOVE)
+    if v.abs() >= MOVE { j.moving += 1 }
+    j.speed.push(v)
+    j.sh.push(move row)
+    j.steps.push(move step)
+    j.at.push(ms)
+    j.dt.push(dt)
+    j.n += 1
+    while j.next + AHEAD < j.n { j.decide() }
+    if j.steps.len() >= PILE { j.forget() }
+}
+
+/// Drops the steps no rule can look at any more.
+priv fn Judge.forget(mut j: Judge) {
+    if j.next < j.base + BEHIND { return }
+    let k = j.next - BEHIND - j.base
+    j.steps.drop_front(k)
+    j.at.drop_front(k)
+    j.dt.drop_front(k)
+    j.sh.drop_front(k)
+    j.speed.drop_front(k)
+    j.base += k
+}
+
+priv fn Judge.found(mut j: Judge, t: u64, kind: str, size: f64, y: u64, text: str) {
+    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND })
+}
+
+/// Every rule at the next step.
+priv fn Judge.decide(mut j: Judge) {
+    let t = j.next
+    for i in 0..j.ys.len() {
+        if t >= j.flash_from[i] && t + 1 < j.n { j.flash(t, i) }
+        if t >= 3 && t + 3 < j.n { j.lurch(t, i) }
     }
+    if t >= 1 { j.pop(t) }
+    if t >= 4 && t + 3 < j.n { j.freeze(t) }
+    j.next = t + 1
+}
+
+/// A band that is standing still changes and changes back within 130 ms.
+priv fn Judge.flash(mut j: Judge, t: u64, i: u64) {
+    let b = j.base
+    let k = j.steps[t - b].back[i]
+    let raw = j.steps[t - b].raw[i]
+    if raw <= 0.12 || k == 0 || j.at[t + k - b] - j.at[t - b] > 130.0 { return }
+    for q in back_from(t, 4, 1)..t {
+        if j.steps[q - b].raw[i] >= 0.02 { return }
+    }
+    for q in std.num.min(t + k + 1, j.n)..std.num.min(t + k + 5, j.n) {
+        if j.steps[q - b].raw[i] >= 0.02 { return }
+    }
+    j.found(t, "flash", raw, j.ys[i], "${plain(j.at[t + k - b] - j.at[t - b])} ms")
+    j.flash_from[i] = t + k + 1
+}
+
+/// A band moves far more in one frame than around it, or against its own direction.
+priv fn Judge.lurch(mut j: Judge, t: u64, i: u64) {
+    let b = j.base
+    let v = j.sh[t - b][i]
+    if v.is_nan() { return }
+    let near: Vec<f64> = []
+    for q in t - 3..t + 4 {
+        if q != t && !j.sh[q - b][i].is_nan() { near.push(j.sh[q - b][i]) }
+    }
+    if near.len() < 5 { return }
+    let most: f64 = 0.0
+    for x in near { most = std.num.max(most, x.abs()) }
+    let usual = median(near.clone())
+    if v.abs() > 12.0 && (v - usual).abs() > 10.0 && v.abs() > 3.0 * std.num.max(most, 1.0) {
+        j.found(t, "jump", v.abs(), j.ys[i], "${signed(v)} pt a frame; ${signed(usual)} around it")
+    } else if v.abs() >= 2.0 && usual.abs() >= MOVE && sign(v) != sign(usual) {
+        let moving: f64 = 0.0
+        let along: f64 = 0.0
+        for x in near {
+            if x.abs() >= MOVE {
+                moving += 1.0
+                if sign(x) == sign(usual) { along += 1.0 }
+            }
+        }
+        if moving > 0.0 && along / moving > 0.8 { j.found(t, "backtrack", v.abs(), j.ys[i], "${signed(v)} pt against ${signed(usual)}") }
+    }
+}
+
+/// A large part replaced in one frame: a pop in the middle of a movement; otherwise a cut (a tab or a page changed), and meant.
+priv fn Judge.pop(mut j: Judge, t: u64) {
+    let b = j.base
+    let lost = share_over(j.steps[t - b].un, 0.15)
+    if lost <= 0.22 { return }
+    let fade = std.num.max(share_over(j.steps[back_from(t, 1, 1) - b].un, 0.05), share_over(j.steps[std.num.min(j.n - 1, t + 1) - b].un, 0.05))
+    if fade >= lost * 0.5 { return }
+    let worst: u64 = 0
+    for i in 1..j.ys.len() {
+        if j.steps[t - b].un[i] > j.steps[t - b].un[worst] { worst = i }
+    }
+    let near: u64 = 0
+    for q in back_from(t, 5, 1)..std.num.min(t + 6, j.n) {
+        if j.speed[q - b].abs() >= MOVE { near += 1 }
+    }
+    if near >= 3 { j.found(t, "pop", lost, j.ys[worst], "${plain(lost * 100.0)}% of the screen replaced in one frame, mid-movement") }
+    else { j.cuts.push(whole(j.at[t - b])) }
+}
+
+/// The picture stands still for 80 ms or more between two stretches of the same movement.
+priv fn Judge.freeze(mut j: Judge, t: u64) {
+    let b = j.base
+    if j.dt[t - b] < 80.0 { return }
+    let before: u64 = 0
+    let after: u64 = 0
+    let was: f64 = 0.0
+    let is_now: f64 = 0.0
+    for q in t - 3..t {
+        was += j.speed[q - b]
+        if j.speed[q - b].abs() >= MOVE { before += 1 }
+    }
+    for q in t..t + 3 {
+        is_now += j.speed[q - b]
+        if j.speed[q - b].abs() >= MOVE { after += 1 }
+    }
+    if before >= 2 && after >= 1 && sign(was) == sign(is_now) { j.found(t, "freeze", j.dt[t - b], 0, "${plain(j.dt[t - b])} ms still in the middle of a movement") }
+}
+
+/// Decides what is left: no more pictures come.
+pub fn Judge.finish(mut j: Judge) {
+    while j.next < j.n { j.decide() }
+}
+
+/// The findings nothing can join any more, by kind and time. After `finish` that is all of them.
+pub fn Judge.take(mut j: Judge) -> Vec<Event> {
+    let all: Vec<Event> = []
+    let left: Vec<Event> = []
+    j.open.sort_by { a, b => a.kind.cmp(b.kind).then(a.frame.cmp(b.frame)).then(a.y.cmp(b.y)) }
+    let over = j.next == j.n
+    let waits = ""                                    // the kind whose last finding is still open: what follows it waits too
+    for e in j.open {
+        let n = all.len()
+        if waits == e.kind { left.push(e.clone()) }
+        else if n > 0 && all[n - 1].kind == e.kind && e.frame - all[n - 1].frame <= 3 {
+            all[n - 1].bands += 1
+            all[n - 1].bottom = std.num.max(all[n - 1].bottom, e.bottom)
+            all[n - 1].y = std.num.min(all[n - 1].y, e.y)
+            all[n - 1].size = std.num.max(all[n - 1].size, e.size)
+        } else if !over && e.frame + 3 >= j.next {
+            waits = e.kind.clone()
+            left.push(e.clone())
+        } else { all.push(e.clone()) }
+    }
+    j.open = move left
     let out: Vec<Event> = []
     for e in all {
         if e.bands >= needed(e.kind) { out.push(e.clone()) }
     }
-    out.sort_by { a, b => a.frame.cmp(b.frame) }
     out
 }
 
-/// How long each picture stood after the one before it, ms: never less than 8.
-pub fn gaps(at: [f64]) -> Vec<f64> {
-    let dt: Vec<f64> = []
-    for t in 0..at.len() { dt.push(std.num.max(if t == 0 { TICK } else { at[t] - at[t - 1] }, 8.0)) }
-    dt
-}
-
 pub fn judge(tr: Tracks, times: Vec<f64>) -> Verdict {
-    let at = times.view_of()
-    let n = at.len()
-    let dt = gaps(at)
-    // Points per 60th of a second, whatever the recording's spacing.
-    let sh: Vec<Vec<f64>> = []
-    let speed: Vec<f64> = []
-    for t in 0..n {
-        let row: Vec<f64> = []
-        for x in tr.steps[t].sh { row.push(x / (dt[t] / TICK)) }
-        speed.push(common_shift(row, MOVE))
-        sh.push(move row)
-    }
-    let ev: Vec<Event> = []
-    let cuts: Vec<i64> = []
-    for i in 0..tr.ys.len() {
-        let s: Vec<f64> = []
-        for row in sh { s.push(row[i]) }
-        flashes(tr, at, i, mut ev)
-        lurches(s.view_of(), at, tr.ys[i], mut ev)
-    }
-    pops(tr, at, speed.view_of(), mut ev, mut cuts)
-    freezes(at, dt.view_of(), speed.view_of(), mut ev)
-    let moving: u64 = 0
-    for v in speed {
-        if v.abs() >= MOVE { moving += 1 }
-    }
-    Verdict { frames: n, seconds: (at[n - 1] - at[0]) / 1000.0, moving, cuts, events: joined(move ev) }
+    let n = times.len()
+    let j = Judge.new(tr.ys)
+    for t in 0..n { j.push(tr.steps[t].clone(), times[t]) }
+    j.finish()
+    let events = j.take()
+    events.sort_by { a, b => a.frame.cmp(b.frame) }
+    Verdict { frames: n, seconds: (times[n - 1] - times[0]) / 1000.0, moving: j.moving, cuts: j.cuts.clone(), events }
 }

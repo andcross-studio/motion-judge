@@ -1,0 +1,81 @@
+/// For the tests: publishes a recording into a ring file at the pace it was recorded, as a simulator would.
+/// `motion-judge --play VIDEO RING` writes picture k as number k, from 1, each with its own time. With a number N after that, pictures
+/// N to N + 5 are counted but never shown.
+namespace motion_judge.play
+
+priv fn put(mut b: std.bytes.Bytes, at: u64, v: u64, bytes: u64) {
+    for k in 0..bytes { b.set(at + k, ((v >> (k * 8)) & 255).to_u8()) }
+}
+
+/// What ffprobe says about the video, one value a line.
+priv fn probe(video: str, what: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("ffprobe")
+    cmd.args = ["-v", "error", "-select_streams", "v:0", "-show_entries", what.clone(), "-of", "default=nw=1:nk=1", video.clone()]
+    let out = std.sys.IoChild.close(std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?)?
+    out.stdout.trim().lines()
+}
+
+pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let size = probe(video, "stream=width,height")?
+    let w = std.num.parse_u64(size[0]) ?? 0
+    let h = std.num.parse_u64(size[1]) ?? 0
+    let times: Vec<u64> = []
+    for t in probe(video, "frame=pts_time")? { times.push(((std.num.parse_f64(t) ?? 0.0) * 1_000_000_000.0).to_u64()) }
+    let stride = (w * 4 + 255) / 256 * 256
+    let each = (stride * h + 4095) / 4096 * 4096
+    let head = std.bytes.Bytes.zeroed(4096)
+    put(mut head, 8, w, 4)
+    put(mut head, 12, h, 4)
+    put(mut head, 16, stride, 4)
+    let fd = std.sys.Fs.open(ring, .ReadWriteCreate)?
+    let done = try {
+        std.sys.Fs.truncate(fd, 0)?
+        std.sys.Fs.truncate(fd, 4096 + 3 * each)?
+        let _ = std.sys.Fs.write_at(fd, 0, head.view_of())?
+        std.sys.Clock.sleep(std.time.millis(1500))
+        let cmd = std.sys.command("ffmpeg")
+        cmd.args = ["-v", "error", "-nostdin", "-threads", "1", "-i", video.clone(), "-pix_fmt", "bgra", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
+        let how = std.sys.SpawnOptions.piped()
+        how.stdin = .Null
+        let child = std.sys.spawn_io(cmd, how)?
+        let data = std.bytes.Bytes.new()
+        let wide: Vec<u8> = Vec.filled(each, 0)
+        let k: u64 = 0
+        let begun: u64 = 0
+        let wall = std.sys.Clock.wall().ns.to_u64()
+        let late: u64 = 0
+        let shown: u64 = 0
+        loop {
+            while data.len() < w * h * 4 {
+                if (std.sys.IoChild.read_stdout_some(mut child, mut data) ?? 0) == 0 { break }
+            }
+            if data.len() < w * h * 4 || k == times.len() { break }
+            for y in 0..h { let _ = std.slice.copy_bytes(mut wide.slice_mut(y * stride, y * stride + w * 4), data.view_of()[y * w * 4..(y + 1) * w * 4]) }
+            data.consume(w * h * 4)
+            let now = std.sys.Clock.now()
+            if k == 0 { begun = now }
+            // Late pictures are not caught up in a burst: a screen shows at most one every 60th of a second.
+            let due = std.num.max(begun + times[k] - times[0], shown + 15_000_000)
+            if due > now { std.sys.Clock.sleep(std.time.Duration { ns: (due - now).to_i64() }) } 
+            if std.sys.Clock.now() > begun + times[k] - times[0] + 8_000_000 { late += 1 }
+            if lose > 0 && k >= lose && k < lose + 6 {                                 // six pictures nobody gets to see
+                k += 1
+                continue
+            }
+            shown = std.sys.Clock.now()
+            let slot = k % 3
+            let numbers = std.bytes.Bytes.zeroed(16)
+            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64, numbers.view_of()) ?? 0       // no picture while it is written over
+            let _ = std.sys.Fs.write_at(fd, 4096 + slot * each, wide.view_of()) ?? 0
+            put(mut numbers, 0, k + 1, 8)
+            put(mut numbers, 8, wall + times[k] - times[0], 8)
+            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64 + 8, numbers.view_of()[8..16]) ?? 0
+            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64, numbers.view_of()[0..8]) ?? 0
+            k += 1
+        }
+        std.sys.IoChild.abort(move child)
+        std.sys.Stdio.eprintln("played $k pictures, $late of them more than 8 ms late")
+    }
+    std.sys.Fs.close(move fd)?
+    done?
+}

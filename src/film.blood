@@ -33,15 +33,17 @@ pub fn count_over(a: [u8], b: [u8], from: u64, to: u64, by: u8) -> u64 {
     n
 }
 
+/// Does a picture show the same as the one before it?
+pub fn repeats(last: [u8], picture: [u8], h: u64) -> bool {
+    if h <= TOP { return false }
+    count_over(last, picture, TOP * STRIDE, h * STRIDE, 12).to_f64() / ((h - TOP) * W).to_f64() < 0.0004
+}
+
 /// Adds a picture shown at `ms`, unless it repeats the one before.
 pub fn Film.add(mut f: Film, picture: [u8], ms: f64) {
     f.end = ms
-    let from = TOP * STRIDE
     let to = f.h * STRIDE
-    if f.g.len() > 0 && to > from {
-        let differs = count_over(f.g[f.g.len() - 1].view_of(), picture, from, to, 12)
-        if differs.to_f64() / ((f.h - TOP) * W).to_f64() < 0.0004 { return }
-    }
+    if f.g.len() > 0 && repeats(f.g[f.g.len() - 1].view_of(), picture, f.h) { return }
     let own: Vec<u8> = Vec.filled(to, 0)
     let _ = std.slice.copy_bytes(mut own.view_of_mut(), picture[0..to])
     f.g.push(move own)

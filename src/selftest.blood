@@ -36,13 +36,31 @@ priv fn Clip.right(c: Clip, v: Verdict, finger: Option<Vec<FingerEvent>>) -> boo
     if c.want == "" { v.events.len() == 0 } else { hit }
 }
 
+/// Does judging the pictures as they come, and taking the findings now and then, give what judging the whole film gives?
+pub fn same_live(f: Film, v: Verdict) -> bool {
+    if f.g.len() < 8 { return true }
+    let live = motion_judge.live.Live.new(f.h)
+    let got: Vec<Event> = []
+    for t in 0..f.g.len() {
+        live.picture(f.g[t].view_of(), f.at[t])
+        if t % 7 == 6 { got.append_move(live.take()) }
+    }
+    let moved = live.moved()
+    got.append_move(live.cut())
+    got.sort_by { a, b => a.frame.cmp(b.frame).then(a.kind.cmp(b.kind)) }
+    let want = v.events.clone()
+    want.sort_by { a, b => a.frame.cmp(b.frame).then(a.kind.cmp(b.kind)) }
+    moved == v.moving && got == want
+}
+
 /// 0 when every check holds. With a folder of stored findings, the drawn clips are compared with those too.
 pub fn selftest(expected: Option<str>, mut out: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
     let bad: u64 = 0
     let all = clips()
     for c in all {
-        let (v, finger, notes, _) = weigh(c.film(), c.touch())
-        let ok = c.right(v, finger) && (notes.len() > 0) == c.note
+        let film = c.film()
+        let (v, finger, notes, _) = weigh(film, c.touch())
+        let ok = c.right(v, finger) && (notes.len() > 0) == c.note && same_live(film, v)
         if !ok { bad += 1 }
         out.push("${if ok { "ok  " } else { "BAD " }} ${c.name} ->")
         for e in v.events { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }

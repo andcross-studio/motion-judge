@@ -29,6 +29,7 @@ const HELP: str = """
 
     motion-judge --examples DIR  draws short clips, most with a planted fault, to try it on
     motion-judge --selftest      plants known faults and checks each is found; with a folder of stored findings, compares with those
+    motion-judge --watch          judges a simulator's screen while it is used (--watch alone says how)
     motion-judge --version
     """
 
@@ -149,6 +150,21 @@ pub fn main() -> u8 {
                         out.push("wrote ${args[1]}/${c.name}.mp4\n")
                     }
                 } catch { e => fail trouble(e) }
+                0
+            } else if args.len() > 0 && args[0] == "--watch" {
+                motion_judge.live.command(args.slice(1, args.len()))
+            } else if args.len() > 1 && args[0] == "--same" {
+                let bad: u8 = 0
+                for v in args.slice(1, args.len()) {
+                    let film = try { read(v, std.tasks.Tasks.width())? } catch { ReadError.NoFfmpeg | ReadError.Unreadable => fail Trouble { why: "can't read $v" } }
+                    let (verdict, _, _, _) = weigh(film, .None)
+                    let ok = same_live(film, verdict)
+                    if !ok { bad = 1 }
+                    out.push("${if ok { "ok  " } else { "BAD " }} $v: ${verdict.events.len()} finding(s)\n")
+                }
+                bad
+            } else if (args.len() == 3 || args.len() == 4) && args[0] == "--play" {
+                try { motion_judge.play.play(args[1], args[2], if args.len() == 4 { std.num.parse_u64(args[3]) ?? 0 } else { 0 })? } catch { e => fail trouble(e) }
                 0
             } else { run(args, mut out)? }
         } catch {
