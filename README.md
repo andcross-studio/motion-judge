@@ -8,20 +8,16 @@ If you also give it the finger's path, it says whether the screen did what the f
 It works on a recording from anything: iOS, Android, web or desktop. It judges **vertical** movement only (see
 [Limits](#limits)).
 
-![Ten pictures of one upward drag, with an orange ring where the finger was. In the ninth the panels have sprung back down.](examples/finger.png)
+![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
 
-A real bug it found. The finger drags a panel up to the top and the panels follow it. Near the end they stop following, and as
-the finger lets go they all spring back. The tool said:
+A page scrolls, and its bottom bar goes blank for three frames: 50 ms, easy to feel and hard to see. The tool says:
 
 ```
-FINDINGS up.mp4: 229 frames, 94 moving, 1 finding(s)
-     6000 ms  unmoved   the finger went -26 pt in 300 ms and nothing moved
+FINDINGS flash.mp4: 77 frames, 59 moving, 1 finding(s)
+      750 ms  flash     y 620-668  50 ms
 ```
 
-It reports the stop. The spring back is only in the picture: once the finger lets go, a panel may move by itself.
-
-(The picture is cropped. It counts from the start of the drag, the text from the start of the video. The tool lines up the
-finger with the video by estimate, so the ring can be a few frames off: here it is still drawn just after the finger let go.)
+It also draws the picture above, with the frames around each finding. (Cropped here: this is the lower half.)
 
 ## Quick start
 
@@ -42,10 +38,6 @@ Beside each video it writes:
 - `VIDEO.motion.json`: the findings
 - `VIDEO.motion.png`: the frames around up to eight findings, when there are any from the first table below
 - `VIDEO.finger.png`: the drag in ten pictures, with `--touch`
-
-This is the lower half of `flash.mp4.motion.png`. The bottom bar goes blank for three frames:
-
-![Four frames of a scrolling page. In the second and third the dark bottom bar is blank, outlined in red.](examples/flash.png)
 
 ## What it finds
 
