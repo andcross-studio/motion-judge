@@ -1,6 +1,7 @@
 /// For the tests: publishes a recording into a ring file at the pace it was recorded, as a simulator would.
 /// `motion-judge --play VIDEO RING` writes picture k as number k, from 1, each with its own time. With a number N after that, pictures
-/// N to N + 5 are counted but never shown.
+/// N to N + 5 are counted but never shown. Like the simulator (its simfb.c), it publishes every picture only for 3 s after a wake-up that
+/// reached a sleeper; otherwise one a second, and drops the others. macOS has no such wake-up, so there it publishes them all.
 namespace motion_judge.play
 
 priv fn put(mut b: std.bytes.Bytes, at: u64, v: u64, bytes: u64) {
@@ -15,7 +16,7 @@ priv fn probe(video: str, what: str) -> Vec<str> needs { std.sys.Process } fails
     out.stdout.trim().lines()
 }
 
-pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let size = probe(video, "stream=width,height")?
     let w = std.num.parse_u64(size[0]) ?? 0
     let h = std.num.parse_u64(size[1]) ?? 0
@@ -35,6 +36,8 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
         std.sys.Fs.truncate(fd, 0)?
         std.sys.Fs.truncate(fd, 4096 + 3 * each)?
         let _ = std.sys.Fs.write_at(fd, 0, head.view_of())?
+        let page = motion_judge.live.PageMap.of(fd)
+        defer motion_judge.live.PageMap.close(move page)
         std.sys.Clock.sleep(std.time.millis(1500))
         let cmd = std.sys.command("ffmpeg")
         cmd.args = ["-v", "error", "-nostdin", "-threads", "1", "-i", video.clone(), "-pix_fmt", "bgra", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
@@ -48,6 +51,9 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
         let wall = std.sys.Clock.wall().ns.to_u64()
         let late: u64 = 0
         let shown: u64 = 0
+        let wanted: u64 = 0                     // until when somebody wants pictures
+        let copied: u64 = 0
+        let numbers_used: u64 = 0
         loop {
             while data.len() < w * h * 4 {
                 if (std.sys.IoChild.read_stdout_some(mut child, mut data) ?? 0) == 0 { break }
@@ -61,31 +67,32 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
             let due = std.num.max(begun + times[k] - times[0], shown + 15_000_000)
             if due > now { std.sys.Clock.sleep(std.time.Duration { ns: (due - now).to_i64() }) } 
             if std.sys.Clock.now() > begun + times[k] - times[0] + 8_000_000 { late += 1 }
-            if lose > 0 && k >= lose && k < lose + 6 {                                 // six pictures nobody gets to see
-                k += 1
-                continue
-            }
+            k += 1
+            if std.sys.Clock.now() >= wanted && copied > 0 && std.sys.Clock.now() - shown < 1_000_000_000 { continue }      // held back
+            numbers_used += 1
+            if lose > 0 && k > lose && k <= lose + 6 { continue }                      // six pictures nobody gets to see
             shown = std.sys.Clock.now()
-            let slot = k % 3
+            let slot = copied % 3
+            copied += 1
             let none = std.bytes.Bytes.zeroed(8)                  // as the simulator does it: no number while it is written
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, none.view_of()) ?? 0
             let _ = std.sys.Fs.write_at(fd, 4096 + slot * each, wide.view_of()) ?? 0
             let about = std.bytes.Bytes.zeroed(16)
-            put(mut about, 0, k + 1, 8)
-            put(mut about, 8, wall + times[k] - times[0], 8)
+            put(mut about, 0, numbers_used, 8)
+            put(mut about, 8, wall + times[k - 1] - times[0], 8)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, about.view_of()) ?? 0
             let count = std.bytes.Bytes.zeroed(32)
-            put(mut count, 0, k + 1, 8)
-            put(mut count, 24, k + 1, 8)
+            put(mut count, 0, k, 8)
+            put(mut count, 24, numbers_used, 8)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_DRAWN, count.view_of()) ?? 0
             let newest = std.bytes.Bytes.zeroed(16)
-            put(mut newest, 0, k + 1, 8)
+            put(mut newest, 0, numbers_used, 8)
             put(mut newest, 8, slot, 4)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_NEWEST, newest.view_of()) ?? 0
-            k += 1
+            if page.wake() > 0 { wanted = std.sys.Clock.now() + 3_000_000_000 }
         }
         std.sys.IoChild.abort(move child)
-        std.sys.Stdio.eprintln("played $k pictures, $late of them more than 8 ms late")
+        std.sys.Stdio.eprintln("drew $k pictures, published $copied, $late of them more than 8 ms late")
     }
     std.sys.Fs.close(move fd)?
     done?

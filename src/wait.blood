@@ -1,0 +1,67 @@
+/// Sleeping until a simulator publishes a picture, with Linux's futex. It is also how the simulator learns that somebody is looking: it
+/// publishes every picture for 3 s after a wake-up that reached a sleeper, and otherwise one a second. Waiting writes nothing. Only a
+/// ring's first page, its numbers, is mapped for it, and only for reading.
+namespace motion_judge.live
+
+@target(os: "linux", os: "macos")
+pub shareable extern service WaitSys {
+    fn map_page(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap"
+    fn unmap_page(addr: u64, bytes: u64) -> i32 = "munmap"
+    fn clock_now(clock: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime"
+    @target(os: "linux") fn wait_any(nr: i64, ...mut waiters: Waiters, count: u32, flags: u32, mut until: std.os.Timespec, clock: i32) -> i64 = "syscall"
+    @target(os: "linux") fn wake(nr: i64, ...addr: u64, op: i32, count: i32) -> i64 = "syscall"
+}
+
+/// The kernel's `struct futex_waitv`, eight times: the value expected, the address, the flags.
+@repr(C)
+priv struct Waiters { w: [u64; 24] }
+
+pub const MOST: u64 = 8                              // rings in one wait
+priv const FUTEX_WAITV: i64 = 449                    // the same on every processor; since Linux 5.16
+priv const SHARED_U32: u64 = 2
+priv const MONOTONIC: i32 = 1
+
+/// The first page of a ring, mapped. `addr` is 0 without one.
+pub linear struct PageMap { priv addr: u64 }
+
+/// Maps the first page of the open file, for reading (`PROT_READ`, `MAP_SHARED`).
+pub fn PageMap.of(fd: std.os.Fd) -> PageMap needs { WaitSys } {
+    if !std.os.linux() { return PageMap { addr: 0 } }
+    let addr = WaitSys.map_page(0, PAGE, 1, 1, fd.borrow().raw_fd(), 0)
+    PageMap { addr: if addr == std.u64.MAX { 0 } else { addr } }
+}
+
+pub fn PageMap.close(move p: PageMap) needs { WaitSys } {
+    let PageMap { addr } = move p
+    if addr != 0 { let _ = WaitSys.unmap_page(addr, PAGE) }
+}
+
+/// Sleeps until one of the rings has a newer picture than was seen in it, or for `ms`. Each of `at` is a page's address and the number
+/// of the newest picture seen there. False where the system can't wait like this.
+pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> bool needs { WaitSys } {
+    if !std.os.linux() || at.len() == 0 || at.len() > MOST { return false }
+    let all = Waiters { w: [0u64; 24] }
+    for k in 0..at.len() {
+        if at[k].0 == 0 { return false }
+        all.w[k * 3] = at[k].1 & 0xffff_ffff
+        all.w[k * 3 + 1] = at[k].0 + AT_NEWEST
+        all.w[k * 3 + 2] = SHARED_U32
+    }
+    let ts = std.os.Timespec { sec: 0, nsec: 0 }
+    let _ = WaitSys.clock_now(MONOTONIC, mut ts)
+    let nsec = ts.nsec + ms.to_i64() * 1_000_000
+    ts = std.os.Timespec { sec: ts.sec + nsec / 1_000_000_000, nsec: nsec % 1_000_000_000 }
+    let _ = WaitSys.wait_any(FUTEX_WAITV, mut all, at.len().to_u32(), 0, mut ts, MONOTONIC)
+    true
+}
+
+/// For the tests: wakes whoever waits for the ring, as the simulator does. How many there were; one where the system can't tell.
+pub fn PageMap.wake(p: PageMap) -> i64 needs { WaitSys } {
+    if !std.os.linux() || p.addr == 0 { return 1 }
+    let nr: i64 = match std.os.host_cpu() {
+        .Aarch64 => 98,
+        .X86_64 => 202,
+    }
+    WaitSys.wake(nr, p.addr + AT_NEWEST, 1, 0x7fff_ffff)
+}
+pub fn PageMap.address(p: PageMap) -> u64 { p.addr }

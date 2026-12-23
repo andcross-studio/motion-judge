@@ -2,4 +2,5 @@
 Package {
     name: "motion_judge"
     entry: "motion_judge.main"
+    ffi: Ffi { symbols: ["mmap", "munmap", "clock_gettime", "syscall"] }
 }
