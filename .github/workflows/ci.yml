@@ -45,4 +45,6 @@ jobs:
         run: out/motion-judge --selftest
       - name: Stored findings
         run: out/motion-judge --selftest expected
+      - name: Watching live screens
+        run: tests/watch.sh
       - run: blood lint

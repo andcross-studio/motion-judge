@@ -1,18 +1,25 @@
-/// The ring in shared memory in which a simulator publishes its screen: a page of numbers, then the pictures, each on whole pages.
+/// The ring in shared memory in which a simulator publishes its screen: a page of numbers, then three pictures, each on whole pages.
 /// It is opened and mapped for reading only. Nothing here can write to it, and it has no lock to take.
 namespace motion_judge.live
 
 pub const PAGE: u64 = 4096
 pub const SLOTS: u64 = 3
 
-/// Where the numbers are in the first page. `seq` counts the pictures published, from 1; `ns` is when, in UTC.
-@derive(Copy)
-pub struct Layout { width: u64, height: u64, stride: u64, slot0: u64, slot_size: u64, seq: u64, ns: u64 }
+// The page of numbers, little-endian: "SFBR", its version, how many pictures, the bytes of each; the screen's width, height and bytes a
+// row; the number of the newest picture. Then for each picture 32 bytes: its number (from 1), when it was shown (UTC, ns), its width,
+// height, bytes a row, and age.
+pub const MAGIC: u64 = 0x5242_4653
+pub const VERSION: u64 = 3
+pub const AT_SLOTS: u64 = 8
+pub const AT_EACH: u64 = 12
+pub const AT_WIDTH: u64 = 16
+pub const AT_HEIGHT: u64 = 20
+pub const AT_STRIDE: u64 = 24
+pub const AT_NEWEST: u64 = 32
+pub const AT_SLOT: u64 = 64
+pub const SLOT_SIZE: u64 = 32
 
-/// This is the layout of the ring the tests play into. The simulator's own is still to be read off the real thing.
-pub const PLAYED: Layout = Layout { width: 8, height: 12, stride: 16, slot0: 64, slot_size: 64, seq: 0, ns: 8 }
-
-pub linear struct Ring { priv map: std.SharedReadMap, priv fields: Layout, w: u64, h: u64, stride: u64, priv each: u64 }
+pub linear struct Ring { priv map: std.SharedReadMap, w: u64, h: u64, stride: u64, priv each: u64 }
 
 /// What a look at the ring gave.
 @derive(Copy)
@@ -22,22 +29,24 @@ pub enum Look {
     Picture { seq: u64, ns: u64, missed: u64 }
 }
 
-pub fn Ring.open(path: str, fields: Layout) -> Ring needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Fails when there is no file, or it isn't a ring of the known kind (or not one yet).
+pub fn Ring.open(path: str) -> Ring needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     let map = std.sys.Fs.mmap_shm_ro_fd(fd) catch { e => {
         let _ = (try std.sys.Fs.close(move fd)).is_ok()
         fail e
     } }
     let _ = (try std.sys.Fs.close(move fd)).is_ok()       // (the mapping stays)
-    let w = map.load_u32_le(fields.width).to_u64()
-    let h = map.load_u32_le(fields.height).to_u64()
-    let stride = map.load_u32_le(fields.stride).to_u64()
-    let each = (stride * h + PAGE - 1) / PAGE * PAGE
-    if w < motion_judge.W || w > 8192 || h > 8192 || stride < w * 4 || map.len() < PAGE + SLOTS * each {
+    let w = map.load_u32_le(AT_WIDTH).to_u64()
+    let h = map.load_u32_le(AT_HEIGHT).to_u64()
+    let stride = map.load_u32_le(AT_STRIDE).to_u64()
+    let each = map.load_u32_le(AT_EACH).to_u64()
+    let known = map.load_u32_le(0).to_u64() == MAGIC && map.load_u32_le(4).to_u64() == VERSION && map.load_u32_le(AT_SLOTS).to_u64() == SLOTS
+    if !known || w < motion_judge.W || w > 8192 || h <= motion_judge.TOP || h > 8192 || stride < w * 4 || each < stride * h || map.len() < PAGE + SLOTS * each {
         unmap(move map)
         fail std.sys.io(.Invalid, path)
     }
-    Ring { map: move map, fields, w, h, stride, each }
+    Ring { map: move map, w, h, stride, each }
 }
 
 /// Nothing was written, so nothing is lost when this fails.
@@ -48,46 +57,33 @@ pub fn Ring.close(move r: Ring) {
     unmap(move map)
 }
 
-priv fn Ring.seq(r: Ring, slot: u64) -> u64 { r.map.load_u64_le(r.fields.slot0 + slot * r.fields.slot_size + r.fields.seq) }
-
-/// Seven numbers with commas between, in the order of the fields.
-pub fn Layout.parse(text: str) -> Option<Layout> {
-    let n: Vec<u64> = []
-    for part in text.split(",") { n.push(std.num.parse_u64(part) ?? std.u64.MAX) }
-    if n.len() != 7 || n.contains(std.u64.MAX) { return .None }
-    .Some(Layout { width: n[0], height: n[1], stride: n[2], slot0: n[3], slot_size: n[4], seq: n[5], ns: n[6] })
-}
-
 /// The number of the newest picture.
-pub fn Ring.newest(r: Ring) -> u64 {
-    let most: u64 = 0
-    for k in 0..SLOTS { most = std.num.max(most, r.seq(k)) }
-    most
-}
+pub fn Ring.newest(r: Ring) -> u64 { r.map.load_u64_le(AT_NEWEST) }
 
-/// Shrinks the oldest picture after `last` that is still there into `small`. A picture that is written over meanwhile counts as missed,
-/// and the next one is tried.
+/// Shrinks the oldest picture after `last` that can still be read whole into `small`. The simulator may write over the oldest of the
+/// three without saying so first. So a picture counts only if at most one newer one was out when it had been read; the others are missed.
 pub fn Ring.look(r: Ring, last: u64, mut s: motion_judge.Shrink, mut row: [u8], mut small: [u8]) -> Look {
     let after = last
     loop {
         let slot = SLOTS
         let seq = std.u64.MAX
+        let newest = r.newest()
         for k in 0..SLOTS {
-            let q = r.seq(k)
-            if q > after && q < seq {
+            let q = r.map.load_u64_le(AT_SLOT + k * SLOT_SIZE)
+            if q > after && q < seq && q + 1 >= newest {
                 seq = q
                 slot = k
             }
         }
         if slot == SLOTS { return .Nothing }
-        let ns = r.map.load_u64_le(r.fields.slot0 + slot * r.fields.slot_size + r.fields.ns)
+        let ns = r.map.load_u64_le(AT_SLOT + slot * SLOT_SIZE + 8)
         let from = PAGE + slot * r.each
         s.restart()
         for y in 0..r.h {
             let _ = r.map.copy_out(from + y * r.stride, mut row[0..r.w * 4])
             s.row(row, y, mut small)
         }
-        if r.seq(slot) == seq { return .Picture { seq, ns, missed: if last == 0 { 0 } else { seq - last - 1 } } }
+        if r.newest() <= seq + 1 && r.map.load_u64_le(AT_SLOT + slot * SLOT_SIZE) == seq { return .Picture { seq, ns, missed: if last == 0 { 0 } else { seq - last - 1 } } }
         after = seq
     }
 }

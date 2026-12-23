@@ -24,9 +24,12 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
     let stride = (w * 4 + 255) / 256 * 256
     let each = (stride * h + 4095) / 4096 * 4096
     let head = std.bytes.Bytes.zeroed(4096)
-    put(mut head, 8, w, 4)
-    put(mut head, 12, h, 4)
-    put(mut head, 16, stride, 4)
+    let numbers: [(u64, u64); 7] = [
+        (0, motion_judge.live.MAGIC), (4, motion_judge.live.VERSION), (motion_judge.live.AT_SLOTS, motion_judge.live.SLOTS), (motion_judge.live.AT_EACH, each),
+        (motion_judge.live.AT_WIDTH, w), (motion_judge.live.AT_HEIGHT, h), (motion_judge.live.AT_STRIDE, stride),
+    ]
+    for n in numbers { put(mut head, n.0, n.1, 4) }
+    if std.sys.Fs.exists(ring)? { std.sys.Fs.remove(ring)? }       // a phone that restarts makes a new file
     let fd = std.sys.Fs.open(ring, .ReadWriteCreate)?
     let done = try {
         std.sys.Fs.truncate(fd, 0)?
@@ -64,13 +67,15 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
             }
             shown = std.sys.Clock.now()
             let slot = k % 3
-            let numbers = std.bytes.Bytes.zeroed(16)
-            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64, numbers.view_of()) ?? 0       // no picture while it is written over
+            // the picture first and its number last: whoever reads this slot now is not told
             let _ = std.sys.Fs.write_at(fd, 4096 + slot * each, wide.view_of()) ?? 0
-            put(mut numbers, 0, k + 1, 8)
-            put(mut numbers, 8, wall + times[k] - times[0], 8)
-            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64 + 8, numbers.view_of()[8..16]) ?? 0
-            let _ = std.sys.Fs.write_at(fd, 64 + slot * 64, numbers.view_of()[0..8]) ?? 0
+            let about = std.bytes.Bytes.zeroed(16)
+            put(mut about, 0, k + 1, 8)
+            put(mut about, 8, wall + times[k] - times[0], 8)
+            let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, about.view_of()) ?? 0
+            let newest = std.bytes.Bytes.zeroed(8)
+            put(mut newest, 0, k + 1, 8)
+            let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_NEWEST, newest.view_of()) ?? 0
             k += 1
         }
         std.sys.IoChild.abort(move child)
