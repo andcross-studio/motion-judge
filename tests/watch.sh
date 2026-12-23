@@ -3,7 +3,7 @@
 # pictures, one never comes, one is switched off at first and again at the end.
 # tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 100 s
 set -u
-export BLOOD_THREADS=6      # a thread for each ring and one more
+export BLOOD_THREADS=1      # the waiting threads must not depend on it
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
@@ -56,7 +56,8 @@ if [ "$(uname)" = Linux ]; then
   check "nothing is left out of the count (but the still end, which the simulator had not reported yet)" "awk '{ n = \$2 }  /MISSED/ { for (i = 1; i <= NF; i++) { if (\$(i+1) ~ /^MISSED/) m = \$i; if (\$(i+1) == \"HELD\") h = \$i; if (\$(i+1) == \"more\") s = \$i } } NR == 1 { print n + m + h + s }' said3 | { read -r all; [ \$((all - $drew)) -ge -8 ] && [ \$all -le $drew ]; }"
 fi
 # Phones that start to move at the same moment, after a rest: while one's picture is read, the other's must still wake somebody.
-"$J" --watch one="$T/a" two="$T/b" --out out4 --seconds 24 --min-free 0 > said4 & watcher=$!
+one_core=""; [ "$(uname)" = Linux ] && one_core="taskset -c 0"      # as under a limit of one core
+$one_core "$J" --watch one="$T/a" two="$T/b" --out out4 --seconds 24 --min-free 0 > said4 & watcher=$!
 least=90
 for i in 1 2 3 4; do
   "$J" --play clips/smooth.mp4 "$T/a" 2> played.a$i & "$J" --play clips/flash.mp4 "$T/b" 2> played.b$i; wait $!; sleep 1.2

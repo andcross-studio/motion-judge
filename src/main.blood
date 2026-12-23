@@ -153,6 +153,9 @@ pub fn main() -> u8 {
                 0
             } else if args.len() > 0 && args[0] == "--watch" {
                 motion_judge.live.command(args.slice(1, args.len()))
+            } else if args.len() == 3 && args[0] == "--stand-by" {
+                motion_judge.live.stand_by(args[1], args[2])
+                0
             } else if args.len() > 1 && args[0] == "--same" {
                 let bad: u8 = 0
                 for v in args.slice(1, args.len()) {

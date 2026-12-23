@@ -145,11 +145,10 @@ in `finger`, and notes in `notes`: `{"ms": 1300, "kind": "sprang-back", "left_at
 screen in a shared memory ring (`SFBR`, version 3) and needs Linux 5.16 or newer.
 
 ```sh
-BLOOD_THREADS=3 motion-judge --watch phone-1=/dev/shm/phone-1.ring phone-2=/dev/shm/phone-2.ring --out watched --off switched-off
+motion-judge --watch phone-1=/dev/shm/phone-1.ring phone-2=/dev/shm/phone-2.ring --out watched --off switched-off
 motion-judge --watch --table watched
 ```
 
-- It needs a thread for each ring and one more (`BLOOD_THREADS`); all but one of them only sleep.
 - It writes numbers only: findings, how much was judged, and every gap. No picture is kept.
 - Such a simulator publishes every picture only while somebody waits for one, so watching costs it some work. While a file
   `switched-off/phone-1` exists, that phone is left alone.

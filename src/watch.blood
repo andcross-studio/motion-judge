@@ -40,7 +40,8 @@ priv struct Phone {
     counts: (u64, u64)             // the simulator's own counts of pictures drawn and copied
     newest: u64                    // the number of the newest picture then
     always: bool                   // the system can't wait for pictures; only the tests' simulator runs there, and it publishes them all
-    open: Open                     // pictures not published since the look before the last, still to be decided
+    open: Vec<Open>                // pictures not published, still to be decided
+    stretches: Vec<Stretch>        // when its simulator knew of us, as the helper tells
     same: u64                      // since the last line: drawn but the same as the one before, so not published
     since: i64                     // when that was last looked at
     left: i64                      // since when it is not watched; 0 before the first look
@@ -56,7 +57,7 @@ priv fn Phone.new(name: str, path: str) -> Phone {
     let h = shrink.out_h
     Phone {
         name: name.clone(), path: path.clone(), live: Live.new(h), shrink, small: Vec.filled(h * motion_judge.STRIDE, 0),
-        last: 0, start: 0, pictures: 0, missed: 0, moving: 0, told: 0, here: false, file: (0, 0, 0), seen: 0, counts: (0, 0), newest: 0, always: false, open: Open { n: 0, after: 0, at: 0, from: 0, to: 0 }, same: 0, since: 0, left: 0, why: "",
+        last: 0, start: 0, pictures: 0, missed: 0, moving: 0, told: 0, here: false, file: (0, 0, 0), seen: 0, counts: (0, 0), newest: 0, always: false, open: [], stretches: [], same: 0, since: 0, left: 0, why: "",
     }
 }
 
@@ -160,9 +161,9 @@ priv fn note_gap(dir: str, from: i64, to: str, name: str, what: str, n: u64) nee
 }
 
 /// It is not watched any more, because its ring is "gone" or it was switched "off": ends the stretch and says so, once.
-priv fn Phone.leave(mut p: Phone, why: str, dir: str, commands: str, posts: Vec<Post>) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn Phone.leave(mut p: Phone, why: str, dir: str, commands: str) needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     if !p.here && p.why == why { return }
-    p.settle(dir, posts)?
+    p.settle(dir, true)?
     p.moving += p.live.moved()
     let events = p.live.cut()
     p.write(events, dir, commands)?
@@ -197,22 +198,23 @@ priv fn close_all(move rings: Vec<Ring>) needs { std.sys.Fs, WaitSys } {
 
 /// Watches until the time is over. It sleeps until a ring has a new picture, a second at most, and then looks for rings that weren't there
 /// and for phones switched on or off. Where the system can't sleep like that (macOS, in the tests) it looks every 4 ms.
-priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min_free: u64, off: str, posts: Vec<Post>) -> u8 needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
+priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min_free: u64, off: str, mut helpers: Vec<std.sys.IoChild>) -> u8 needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let begun = std.sys.Clock.now()
     let checked = begun
     let minute = begun
+    let heard = begun
     loop {
         let ring: Vec<Ring> = Vec.new_linear<Ring>()
         defer close_all(move ring)
         let whose: Vec<u64> = []
         for k in 0..phones.len() {
             if phones[k].switched_off(off) {
-                phones[k].leave("off", dir, commands, posts)?
+                phones[k].leave("off", dir, commands)?
                 continue
             }
             let file = file_at(phones[k].path)
-            if phones[k].here && file != .Some(phones[k].file) { phones[k].leave("gone", dir, commands, posts)? }
+            if phones[k].here && file != .Some(phones[k].file) { phones[k].leave("gone", dir, commands)? }
             let opened = false
             if file is .Some(f) {
                 match move (try Ring.open(phones[k].path)) {
@@ -225,7 +227,7 @@ priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min
                     .Err(_) => {}                              // not filled in yet, or not a ring
                 }
             }
-            if !opened { phones[k].leave("gone", dir, commands, posts)? }
+            if !opened { phones[k].leave("gone", dir, commands)? }
         }
         let looked = std.sys.Clock.now()
         loop {
@@ -244,19 +246,27 @@ priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min
                     again = true
                     continue
                 }
-                let (_, whole) = phones[whose[n]].turn(mut ring[n], dir, commands, posts)?
+                let (_, whole) = phones[whose[n]].turn(mut ring[n], dir, commands)?
                 if !whole { again = true }
+            }
+            if now - heard >= 100_000_000 {
+                heard = now
+                listen(mut phones, mut helpers)
             }
             let over = seconds > 0 && now - begun >= seconds * 1_000_000_000
             if now - minute >= MINUTE || over {
                 minute = now
-                tally(mut phones, dir, commands, posts, over)?
+                if over {
+                    std.sys.Clock.sleep(std.time.millis(300))          // the helpers' last word
+                    listen(mut phones, mut helpers)
+                }
+                tally(mut phones, dir, commands, over)?
             }
             if over { return 0 }
             if now - checked >= 5_000_000_000 {
                 checked = now
                 if free_mb() < min_free {
-                    tally(mut phones, dir, commands, posts, true)?
+                    tally(mut phones, dir, commands, true)?
                     return 75
                 }
             }
@@ -276,10 +286,10 @@ priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min
 }
 
 /// Writes what is certain, and a line for each phone; everything when it is over.
-priv fn tally(mut phones: Vec<Phone>, dir: str, commands: str, posts: Vec<Post>, over: bool) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn tally(mut phones: Vec<Phone>, dir: str, commands: str, over: bool) needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     let text = ""
     for p in mut phones {
-        p.settle(dir, posts)?
+        p.settle(dir, over)?
         let moving = p.moving + p.live.moved()
         let events = if over { p.live.cut() } else { p.live.take() }
         p.write(events, dir, commands)?
@@ -292,41 +302,45 @@ priv fn tally(mut phones: Vec<Phone>, dir: str, commands: str, posts: Vec<Post>,
     add("$dir/watched.tsv", text)?
 }
 
-/// Notes how many pictures were drawn but not published since the last look. What they were is only decided at the next look, or when a
-/// line is written: the thread that waits may need a moment to say that it was woken.
-priv fn Phone.account(mut p: Phone, ring: Ring, dir: str, posts: Vec<Post>) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+/// Notes how many pictures were drawn but not published since the last look. What they were is decided a little later: the helper that
+/// waits needs a moment to say that it was woken.
+priv fn Phone.account(mut p: Phone, ring: Ring) needs { std.sys.Clock, WaitSys } {
     let counts = ring.counts()
     if counts == p.counts { return }
-    p.settle(dir, posts)?
     let drawn = counts.0 - std.num.min(counts.0, p.counts.0)
-    p.open = Open {
-        n: drawn - std.num.min(drawn, counts.1 - std.num.min(counts.1, p.counts.1)), after: p.newest, at: std.sys.Clock.now(),
-        from: p.since, to: std.sys.Clock.wall().ns,
-    }
+    let left_out = drawn - std.num.min(drawn, counts.1 - std.num.min(counts.1, p.counts.1))
+    let now = std.sys.Clock.wall().ns
+    if left_out > 0 { p.open.push(Open { n: left_out, after: p.newest, at: clock(), from: p.since, to: now }) }
     p.counts = counts
     p.newest = ring.next().1
-    p.since = p.open.to
+    p.since = now
 }
 
 /// While the simulator knows of us it leaves out only pictures that are the same as the one before. Otherwise it holds pictures back, and
-/// that is a gap; when in doubt it counts as one.
-priv fn Phone.settle(mut p: Phone, dir: str, posts: Vec<Post>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let o = p.open
-    p.open = Open { n: 0, after: 0, at: 0, from: 0, to: 0 }
-    if o.n == 0 { return }
-    let known = p.always
-    for k in 0..posts.len() {
-        if posts[k].name == p.name && posts[k].known(o.after, o.at) { known = true }
+/// that is a gap; when in doubt it counts as one. Decides what is older than half a second, or `all`.
+priv fn Phone.settle(mut p: Phone, dir: str, all: bool) needs { std.sys.Fs, WaitSys } fails { std.sys.IoError } {
+    let n: u64 = 0
+    let now = clock()
+    while n < p.open.len() && (all || now - p.open[n].at > 500_000_000) {
+        let o = p.open[n]
+        n += 1
+        if p.always || known(p.stretches, p.file.1, o.after, o.at) { p.same += o.n } else { note_gap(dir, o.from, stamp(o.to), p.name, "held", o.n)? }
     }
-    if known {
-        p.same += o.n
-        return
+    if n > 0 { p.open.drop_front(n) }
+}
+
+/// Reads what the helpers have written since.
+priv fn listen(mut phones: Vec<Phone>, mut helpers: Vec<std.sys.IoChild>) {
+    for k in 0..helpers.len() {
+        let said = std.bytes.Bytes.new()
+        let more = true
+        while more { more = (std.sys.IoChild.read_stdout_within(mut helpers[k], mut said, 0) ?? 0) > 0 }
+        if said.len() > 0 { learn(mut phones[k].stretches, std.text.from_utf8_lossy(said.view_of())) }
     }
-    note_gap(dir, o.from, stamp(o.to), p.name, "held", o.n)?
 }
 
 /// Takes the pictures a phone has published since the last turn. Was there one, and is the ring still whole?
-priv fn Phone.turn(mut p: Phone, mut ring: Ring, dir: str, commands: str, posts: Vec<Post>) -> (bool, bool) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+priv fn Phone.turn(mut p: Phone, mut ring: Ring, dir: str, commands: str) -> (bool, bool) needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     let any = false
     loop {
         let look = ring.look(p.last, std.sys.Clock.wall().ns.to_u64(), mut p.shrink, mut p.small)
@@ -346,7 +360,8 @@ priv fn Phone.turn(mut p: Phone, mut ring: Ring, dir: str, commands: str, posts:
         p.last = seq
         p.live.picture(p.small.view_of(), (ns - p.start).to_f64() / 1_000_000.0)
     }
-    p.account(ring, dir, posts)?
+    p.account(ring)
+    p.settle(dir, false)?
     (any, true)
 }
 
@@ -466,8 +481,12 @@ priv fn whole_table(dir: str) -> str needs { std.sys.Fs } {
     table(std.sys.Fs.read_text("$dir/findings.tsv") ?? "", std.sys.Fs.read_text("$dir/watched.tsv") ?? "", std.sys.Fs.read_text("$dir/gaps.tsv") ?? "")
 }
 
+priv fn end_all(move helpers: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    for c in move helpers { std.sys.IoChild.abort(move c) }
+}
+
 /// `motion-judge --watch …`: the exit status.
-pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, WaitSys } {
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, WaitSys } {
     {
         try {
             if args.len() == 2 && args[0] == "--table" {
@@ -522,21 +541,20 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.
                 std.sys.Stdio.eprintln(HELP)
                 return 2
             }
-            if std.tasks.Tasks.width() < phones.len() + 1 {
-                std.sys.Stdio.eprintln("motion-judge: --watch needs a thread for each ring and one more; set BLOOD_THREADS=${phones.len() + 1}")
-                return 2
+            let helpers: Vec<std.sys.IoChild> = []
+            defer end_all(move helpers)
+            if std.os.linux() {
+                for p in phones {
+                    let cmd = std.sys.command("/proc/self/exe")
+                    cmd.args = ["--stand-by", p.path.clone(), if off == "" { "" } else { "$off/${p.name}" }]
+                    cmd.stderr = .Inherit
+                    let how = std.sys.SpawnOptions.piped()
+                    how.stdin = .Null
+                    how.stderr = .Inherit
+                    helpers.push(std.sys.spawn_io(cmd, how)?)
+                }
             }
-            let posts: Vec<Post> = []
-            for p in phones { posts.push(Post.new(p.name, p.path)) }
-            let stop = std.sync.Atomic.new(false)
-            let ended = scope {
-                let other = fork { stand_by_all(posts, off, stop) }
-                let e = try watch(mut phones, dir, commands, seconds, min_free, off, posts)
-                stop.store(true, .Release)
-                std.tasks.Task.join_ok(move other)
-                e
-            }
-            let code = ended?
+            let code = watch(mut phones, dir, commands, seconds, min_free, off, mut helpers)?
             std.sys.Stdio.write_out(whole_table(dir))?
             code
         } catch {
