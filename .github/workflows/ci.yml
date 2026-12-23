@@ -14,9 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-24.04, host: linux-x86_64}
-          - {os: macos-15, host: macos-arm64}
+        # A Mac only for a release (release.yml calls this for a tag): GitHub often has none for hours.
+        include: ${{ fromJSON(github.ref_type == 'tag' && '[{"os":"ubuntu-24.04","host":"linux-x86_64"},{"os":"macos-15","host":"macos-arm64"}]' || '[{"os":"ubuntu-24.04","host":"linux-x86_64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
