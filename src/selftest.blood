@@ -41,14 +41,15 @@ pub fn selftest(expected: Option<str>, mut out: str) -> u8 needs { std.sys.Env, 
     let bad: u64 = 0
     let all = clips()
     for c in all {
-        let (v, finger, _) = weigh(c.film(), c.touch())
-        let ok = c.right(v, finger)
+        let (v, finger, notes, _) = weigh(c.film(), c.touch())
+        let ok = c.right(v, finger) && (notes.len() > 0) == c.note
         if !ok { bad += 1 }
         out.push("${if ok { "ok  " } else { "BAD " }} ${c.name} ->")
         for e in v.events { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }
         if finger is .Some(f) {
             for e in f { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }
         }
+        for n in notes { out.push(" note ${n.kind} ${n.ms} ms (${n.text});") }
         out.push("\n")
     }
     try {

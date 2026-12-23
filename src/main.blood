@@ -1,7 +1,7 @@
 /// motion-judge: is the motion in this screen recording smooth?
 namespace motion_judge
 
-const VERSION: str = "2.0.0"
+const VERSION: str = "2.1.0"
 
 const HELP: str = """
     motion-judge VIDEO… [--touch FILE] [--json]: is this motion smooth? Reads every frame of a screen recording; no AI model.
@@ -21,6 +21,7 @@ const HELP: str = """
       late       the screen follows more than 120 ms behind the finger (only with "began_ms" and "exact": true in the touch file)
       slow       a tap changes something only after more than 700 ms
       ignored    a tap changes nothing before the next one, or the end
+    A panel that goes back more than 150 pt once let go, or to where it started, gets a note, sprang-back. A note is not a finding: the exit code stays the same.
     Prints one line per finding, writes VIDEO.motion.json, VIDEO.motion.png (four frames around each of the worst findings) and,
     with --touch, VIDEO.finger.png (the drag in ten pictures, a ring where the finger was).
     --json prints one JSON document instead of the lines. Exit 0: clean; 1: findings; 2: a video or touch file could not be read, or
@@ -36,15 +37,15 @@ pub struct Trouble { why: str }
 
 priv fn trouble(e: std.sys.IoError) -> Trouble { Trouble { why: "${e}" } }
 
-/// Judges a film already read. The second value is the shift between the finger's clock and the recording's.
-pub fn weigh(f: Film, touch: Option<Touch>) -> (Verdict, Option<Vec<FingerEvent>>, f64) needs { std.tasks.Tasks } {
+/// Judges a film already read. The last value is the shift between the finger's clock and the recording's.
+pub fn weigh(f: Film, touch: Option<Touch>) -> (Verdict, Option<Vec<FingerEvent>>, Vec<Note>, f64) needs { std.tasks.Tasks } {
     let tr = tracks(f)
     let v = if f.g.len() >= 8 { judge(tr, f.at) } else { Verdict { frames: f.g.len(), seconds: f.end / 1000.0, moving: 0, cuts: [], events: [] } }
     if touch is .Some(t) {
         let (finger, shift) = follow(tr, f.at, f.end, t)
-        return (v, .Some(finger), shift)
+        return (v, .Some(finger), notes(f, t), shift)
     }
-    (v, .None, 0.0)
+    (v, .None, [], 0.0)
 }
 
 /// Judges one recording and writes its files beside it.
@@ -53,10 +54,10 @@ pub fn report(video: str, touch: Option<Touch>) -> Report needs { std.sys.Fs, st
     let name = parts[parts.len() - 1].clone()
     let film = try { read(video, std.tasks.Tasks.width())? } catch {
         ReadError.NoFfmpeg => fail Trouble { why: "ffmpeg is not on the PATH; install it (it decodes the recordings)" },
-        ReadError.Unreadable => return Report { video: name, readable: false, verdict: Verdict { frames: 0, seconds: 0.0, moving: 0, cuts: [], events: [] }, finger: .None },
+        ReadError.Unreadable => return Report { video: name, readable: false, verdict: Verdict { frames: 0, seconds: 0.0, moving: 0, cuts: [], events: [] }, finger: .None, notes: [] },
     }
-    let (verdict, finger, shift) = weigh(film, touch)
-    let r = Report { video: name, readable: true, verdict, finger }
+    let (verdict, finger, notes, shift) = weigh(film, touch)
+    let r = Report { video: name, readable: true, verdict, finger, notes }
     try {
         if touch is .Some(t) { std.sys.Fs.write("$video.finger.png", finger_picture(film, t, shift).png())? }
         if faults_picture(film, r.verdict) is .Some(c) { std.sys.Fs.write("$video.motion.png", c.png())? }
@@ -82,6 +83,7 @@ pub fn Report.lines(r: Report) -> str {
     if r.finger is .Some(f) {
         for e in f { s.push("   ${pad("${e.ms}", 6, true)} ms  ${pad(e.kind, 9, false)} ${e.text}\n") }
     }
+    for n in r.notes { s.push("   ${pad("${n.ms}", 6, true)} ms  note: ${n.kind}, ${n.text}\n") }
     s
 }
 

@@ -61,6 +61,17 @@ With `--touch`:
 | `ignored` | a tap changed nothing before the next one, or the end |
 | `late` | the screen follows more than 120 ms behind the finger (needs `exact`, below) |
 
+Also with `--touch`, as a **note**: `sprang-back`. The panel went back more than 150 pt once the finger let go, or to where it
+started. That can be meant, so a note is not a finding: the result and the exit code stay the same, and you decide.
+
+```
+FINDINGS drag.mp4: 89 frames, 87 moving, 1 finding(s)
+     1200 ms  wrong-way the finger went -72 pt, the screen +120 pt
+     1300 ms  note: sprang-back, the finger left it at 336 pt, it came to rest at 600 pt
+```
+
+It follows the 24 pt high strip under the finger, so it says nothing when that strip is plain or leaves the screen.
+
 ## The touch file
 
 Any tool that knows where the finger or pointer was can write one:
@@ -115,7 +126,7 @@ motion-judge flash.mp4 --json
 ```
 
 `result` is `clean`, `findings` or `unreadable`. With `--touch`, those findings are
-in `finger`.
+in `finger`, and notes in `notes`: `{"ms": 1300, "kind": "sprang-back", "left_at": 336, "rest_at": 600, "text": "…"}`.
 
 | Exit code | Means |
 |---|---|
