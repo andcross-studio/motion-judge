@@ -5,7 +5,7 @@ set -u
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out; "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" --out out --seconds 30 --min-free 0 > said & watcher=$!
+rm -rf out r w l n; "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" --out out --seconds 30 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/r" 2>/dev/null; sleep 1; rm "$T/r"; sleep 1
 "$J" --play clips/jump.mp4 "$T/w" 2>/dev/null
 "$J" --play clips/smooth.mp4 "$T/l" 40 2>/dev/null

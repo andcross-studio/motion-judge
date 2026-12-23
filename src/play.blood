@@ -67,14 +67,20 @@ pub fn play(video: str, ring: str, lose: u64) needs { std.sys.Clock, std.sys.Fs,
             }
             shown = std.sys.Clock.now()
             let slot = k % 3
-            // the picture first and its number last: whoever reads this slot now is not told
+            let none = std.bytes.Bytes.zeroed(8)                  // as the simulator does it: no number while it is written
+            let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, none.view_of()) ?? 0
             let _ = std.sys.Fs.write_at(fd, 4096 + slot * each, wide.view_of()) ?? 0
             let about = std.bytes.Bytes.zeroed(16)
             put(mut about, 0, k + 1, 8)
             put(mut about, 8, wall + times[k] - times[0], 8)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, about.view_of()) ?? 0
-            let newest = std.bytes.Bytes.zeroed(8)
+            let count = std.bytes.Bytes.zeroed(32)
+            put(mut count, 0, k + 1, 8)
+            put(mut count, 24, k + 1, 8)
+            let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_DRAWN, count.view_of()) ?? 0
+            let newest = std.bytes.Bytes.zeroed(16)
             put(mut newest, 0, k + 1, 8)
+            put(mut newest, 8, slot, 4)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_NEWEST, newest.view_of()) ?? 0
             k += 1
         }
