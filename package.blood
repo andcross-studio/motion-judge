@@ -1,6 +1,8 @@
-/// Reads every frame of a screen recording and says where the motion is janky. ffmpeg decodes; the rest is here.
+/// Says where the motion in a screen recording is janky, and what differs between two pictures of a page. ffmpeg decodes recordings, and
+/// Blood's own image package decodes pictures; the rest is here.
 Package {
     name: "motion_judge"
     entry: "motion_judge.main"
+    deps: [Dep { name: "image", source: .Blood }]
     ffi: Ffi { symbols: ["mmap", "munmap", "clock_gettime", "syscall"] }
 }

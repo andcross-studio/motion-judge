@@ -1,0 +1,57 @@
+/// The two pictures over each other, the first's ink red where the second has none and the second's cyan where the first has none, with
+/// each difference boxed and numbered as in the JSON; the second stands beside them whole, for what only it has.
+namespace motion_judge.compare
+
+@inline
+priv fn grey(p: u32) -> u8 { ((channel(p, 0) * 77 + channel(p, 1) * 150 + channel(p, 2) * 29) >> 8).to_u8() }
+
+priv fn boxed(mut c: motion_judge.Canvas, r: Rect, right: u64, n: u64, ink: motion_judge.Ink) {
+    let edge = |x: f64| std.num.max(x.to_i64(), 0).to_u64()
+    let (x0, y0) = (edge(r.x0.floor() - 6.0) + right, edge(r.y0.floor() - 6.0))
+    c.frame(x0, y0, edge(r.x1.ceil() + 6.0) + right, edge(r.y1.ceil() + 6.0), 3, ink)
+    // its number above the corner, or inside it at the top of the page
+    let text = "$n"
+    let wide = motion_judge.text_width(text, 3.0) + 6
+    let left = std.num.min(x0, c.w - wide)
+    let top = if y0 >= 27 { y0 - 27 } else { y0 }
+    c.fill(left, top, left + wide, top + 27, ink)
+    c.text(text, left + 5, top + 24, 3.0, motion_judge.Ink.grey(255))
+}
+
+priv fn ink_of(severity: str) -> motion_judge.Ink {
+    if severity == "high" { motion_judge.Ink { r: 208, g: 32, b: 32 } } else if severity == "medium" { motion_judge.Ink { r: 230, g: 120, b: 0 } } else { motion_judge.Ink { r: 32, g: 96, b: 208 } }
+}
+
+priv fn rect_of(p: Place) -> Rect { Rect { x0: p.px[0], y0: p.px[1], x1: p.px[2], y1: p.px[3] } }
+
+pub fn draw(a: image.Image, b: image.Image, report: Report) -> motion_judge.Canvas {
+    let (aw, ah, bw, bh) = (a.w.to_u64(), a.h.to_u64(), b.w.to_u64(), b.h.to_u64())
+    let beside = aw + 24
+    let aside = if report.shifts.len() > 0 { report.shifts[0].dx.to_i64() } else { 0 }
+    let c = motion_judge.Canvas.new(beside + bw, std.num.max(ah, bh), 3, 128)
+    let one: [u8] = a.pixels
+    let two: [u8] = b.pixels
+    for y in 0..ah {
+        let from = y.to_i64() + fall_at(report.shifts, y.to_f64()).round().to_i64()
+        for x in 0..aw {
+            let there = x.to_i64() + aside
+            let p = grey(at(one, y * aw + x))
+            let q: u8 = if from >= 0 && from < bh.to_i64() && there >= 0 && there < bw.to_i64() { grey(at(two, from.to_u64() * bw + there.to_u64())) } else { 255 }
+            let k = (y * c.w + x) * 3
+            c.px[k] = q
+            c.px[k + 1] = p
+            c.px[k + 2] = p
+        }
+    }
+    for y in 0..bh {
+        for x in 0..bw {
+            let k = (y * c.w + beside + x) * 3
+            for d in 0..3u64 { c.px[k + d] = two[(y * bw + x) * 4 + d] }
+        }
+    }
+    for d in report.differences {
+        if d.first is .Some(p) { boxed(mut c, rect_of(p), 0, d.n, ink_of(d.severity)) }
+        if d.second is .Some(p) { boxed(mut c, rect_of(p), beside, d.n, ink_of(d.severity)) }
+    }
+    c
+}

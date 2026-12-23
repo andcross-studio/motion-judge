@@ -1,0 +1,111 @@
+/// `motion-judge record`: one finger, one recording, on an iOS simulator, through agent-device.
+namespace motion_judge.record
+
+pub const HELP: str = """
+    motion-judge record OUT.mp4 X Y0 Y1[:MS[:HOLD]] [Y2…] [--width N] [--with COMMAND]: makes one drag on an iOS simulator and records it.
+
+    Down at (X, Y0), through each height in turn (MS to get there, 800 if left out, then held for HOLD), then up. Writes OUT.mp4, and
+    OUT.touch.json, where the finger was, for: motion-judge OUT.mp4 --touch OUT.touch.json
+      --width N       the screen's width in points (440); X and Y are in points too
+      --with COMMAND  the agent-device command (agent-device)
+    It needs agent-device (https://github.com/callstack/agent-device), with your app already open in it. For anything else, record the
+    screen your own way and write the touch file yourself (README).
+    """
+
+/// agent-device takes no more places than this in one gesture.
+const MOST: u64 = 256
+
+@derive(Copy)
+priv struct Spot { ms: i64, y: f64 }
+
+/// Where the finger is, about every 40 ms: from `y` through each leg, "Y[:MS[:HOLD]]".
+priv fn path(y: f64, legs: Vec<str>) -> Vec<Spot> fails { motion_judge.Trouble } {
+    let out = [Spot { ms: 0, y }]
+    let t: f64 = 0.0
+    for leg in legs {
+        let parts: Vec<f64> = []
+        for p in leg.split(":") { parts.push(motion_judge.number_in(p)?) }
+        let ms = if parts.len() > 1 { parts[1] } else { 800.0 }
+        let hold = if parts.len() > 2 { parts[2] } else { 0.0 }
+        if parts.len() > 3 || ms < 0.0 || hold < 0.0 { fail motion_judge.Trouble { why: "a leg is Y[:MS[:HOLD]], not $leg" } }
+        let n = std.num.max(motion_judge.whole(ms / 40.0), 2)
+        for k in 1..n + 1 {
+            let part = k.to_f64() / n.to_f64()
+            out.push(Spot { ms: motion_judge.whole(t + ms * part), y: motion_judge.whole((y + (parts[0] - y) * part) * 10.0).to_f64() / 10.0 })
+        }
+        t += ms + hold
+        y = parts[0]
+        if hold > 0.0 { out.push(Spot { ms: motion_judge.whole(t), y }) }
+    }
+    if out.len() > MOST { fail motion_judge.Trouble { why: "too long a drag: at most about 10 s" } }
+    out
+}
+
+/// Runs one agent-device command; its last line goes onto `out`.
+priv fn ask(with: str, args: Vec<str>, mut out: str) needs { std.sys.Process } fails { motion_judge.Trouble } {
+    let cmd = std.sys.command(with)
+    let what = "${args[0]} ${args[1]}"
+    cmd.args = args.clone()
+    let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => fail motion_judge.Trouble { why: "can't run $with" } }
+    if !(done.status is .Code(0)) { fail motion_judge.Trouble { why: "$with $what failed: ${done.stdout.trim()} ${done.stderr.trim()}" } }
+    let lines = done.stdout.trim().lines()
+    if lines.len() > 0 { out.push("${lines[lines.len() - 1]}\n") }
+}
+
+pub fn command(args: Vec<str>, mut out: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { motion_judge.Trouble } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        out.push(HELP)
+        return 0
+    }
+    let with = "agent-device"
+    let width: f64 = 440.0
+    let plain: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("--") {
+            plain.push(a)
+            continue
+        }
+        if i == args.len() { fail motion_judge.Trouble { why: "$a needs a value" } }
+        if a == "--with" { with = args[i].clone() } else if a == "--width" { width = motion_judge.number_in(args[i])? }
+        else { fail motion_judge.Trouble { why: "unknown option $a (motion-judge record --help lists them)" } }
+        i += 1
+    }
+    if plain.len() < 4 || !plain[0].ends_with(".mp4") { fail motion_judge.Trouble { why: "say OUT.mp4 X Y0 Y1 (motion-judge record --help says how)" } }
+    let x = motion_judge.number_in(plain[1])?
+    let spots = path(motion_judge.number_in(plain[2])?, plain.slice(3, plain.len()))?
+    let last = spots[spots.len() - 1].ms
+    let gesture = "{\"durationMs\": $last, \"samples\": ["
+    let touch = ""
+    for k in 0..spots.len() {
+        let comma = if k > 0 { ", " } else { "" }
+        gesture.push("$comma{\"offsetMs\": ${spots[k].ms}, \"point\": {\"x\": $x, \"y\": ${spots[k].y}}}")
+        touch.push("$comma{\"ms\": ${spots[k].ms}, \"x\": $x, \"y\": ${spots[k].y}}")
+    }
+    gesture.push("]}")
+    ask(with, ["record", "start", "--scope", "device", plain[0]], mut out)?
+    let begun = std.sys.Clock.now()
+    std.sys.Clock.sleep(std.time.millis(600))
+    // a gesture that fails still ends the recording
+    let moved = try { ask(with, ["gesture", "path", gesture], mut out)? } catch { e => {
+        ask(with, ["record", "stop"], mut out) ?? ()
+        fail e
+    } }
+    // the call returns as the finger lifts
+    let began = ((std.sys.Clock.now() - begun) / 1_000_000).to_i64() - last
+    std.sys.Clock.sleep(std.time.millis(1200))
+    ask(with, ["record", "stop"], mut out)?
+    let file = plain[0].replace(".mp4", ".touch.json")
+    std.sys.write_text(file, "{\"width\": $width, \"began_ms\": $began, \"samples\": [$touch]}\n") catch { std.sys.IoError { .. } => fail motion_judge.Trouble { why: "can't write $file" } }
+    0
+}
+
+test "a drag goes through its places, each about 40 ms on, and holds" {
+    let p = path(600.0, ["300:900:300", "310"])?
+    assert p.len() == 1 + 22 + 1 + 20
+    assert p[1].ms == 41 && p[1].y == 586.4
+    assert p[22].ms == 900 && p[22].y == 300.0 && p[23].ms == 1200 && p[23].y == 300.0
+    assert p[43].ms == 2000 && p[43].y == 310.0
+}

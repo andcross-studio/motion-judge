@@ -1,0 +1,148 @@
+/// `motion-judge compare`: two pictures of one page, and what differs.
+namespace motion_judge.compare
+
+pub const HELP: str = """
+    motion-judge compare FIRST.png SECOND.png [options]: what differs between two pictures of the same page, and by how much?
+
+      --region X0,Y0,X1,Y1   reports only what lies in this box
+      --ignore X0,Y0,X1,Y1   leaves this box out; may be given more than once
+      --tolerance PX         how far off counts as a difference (0.5)
+      --scale N              pixels in a point: 3 or 2 on a phone, 1 on a plain desktop screen (3)
+      --json FILE            writes the differences as JSON
+      --picture FILE.png     draws both pages with each difference boxed and numbered
+      --time                 says how long it took
+    It finds the letters, lines, boxes and pictures on each page, matches them in order, and measures each pair. What many differences
+    share, a font a little too large say, is said once, as a cause.
+
+      --in-place X0,Y0,X1,Y1 compares this box pixel for pixel instead, without looking for lines
+      --offset DX,DY         where that box lies in the second picture, from its place in the first
+      --levels N             colours no further apart than this in any channel are the same (8)
+    Boxes are in the first picture's pixels. Exit 0: the same; 1: differences; 2: a picture could not be read, or the call was wrong.
+    """
+
+priv struct Asked { first: str = "", second: str = "", json: str = "", picture: str = "", time: bool = false, place: Option<Rect> = .None, dx: i64 = 0, dy: i64 = 0, levels: i32 = 8, options: Options }
+
+priv fn whole(s: str) -> i64 fails { motion_judge.Trouble } {
+    let x = motion_judge.number_in(s)?
+    if x == x.trunc() && x.abs() < 100000.0 { x.to_i64() } else { fail motion_judge.Trouble { why: "not whole pixels: $s" } }
+}
+
+priv fn rect(s: str) -> Rect fails { motion_judge.Trouble } {
+    let parts = s.split(",")
+    if parts.len() != 4 { fail motion_judge.Trouble { why: "a box is x0,y0,x1,y1, not $s" } }
+    let r = Rect { x0: motion_judge.number_in(parts[0])?, y0: motion_judge.number_in(parts[1])?, x1: motion_judge.number_in(parts[2])?, y1: motion_judge.number_in(parts[3])? }
+    if r.w() <= 0.0 || r.h() <= 0.0 { fail motion_judge.Trouble { why: "an empty box: $s" } }
+    r
+}
+
+priv fn asked(args: Vec<str>) -> Asked fails { motion_judge.Trouble } {
+    let a = Asked { options: Options {} }
+    let files: u64 = 0
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--time" { a.time = true; continue }
+        if !arg.starts_with("--") {
+            if files == 0 { a.first = arg } else if files == 1 { a.second = arg } else { fail motion_judge.Trouble { why: "a third picture: $arg" } }
+            files += 1
+            continue
+        }
+        if i == args.len() { fail motion_judge.Trouble { why: "$arg needs a value" } }
+        let v = args[i].clone()
+        i += 1
+        if arg == "--region" { a.options.only = .Some(rect(v)?) }
+        else if arg == "--ignore" { a.options.ignore.push(rect(v)?) }
+        else if arg == "--in-place" { a.place = .Some(rect(v)?) }
+        else if arg == "--offset" {
+            let parts = v.split(",")
+            if parts.len() != 2 { fail motion_judge.Trouble { why: "an offset is dx,dy, not $v" } }
+            a.dx = whole(parts[0])?
+            a.dy = whole(parts[1])?
+        }
+        else if arg == "--levels" { a.levels = std.num.clamp(whole(v)?, 0, 255).to_i32() }
+        else if arg == "--json" { a.json = v }
+        else if arg == "--picture" { a.picture = v }
+        else if arg == "--tolerance" { a.options.tolerance = motion_judge.number_in(v)?; if a.options.tolerance < 0.0 { fail motion_judge.Trouble { why: "a tolerance below 0" } } }
+        else if arg == "--scale" { a.options.scale = motion_judge.number_in(v)?; if a.options.scale < 0.5 || a.options.scale > 10.0 { fail motion_judge.Trouble { why: "a scale of ${v}" } } }
+        else { fail motion_judge.Trouble { why: "unknown option $arg (motion-judge compare --help lists them)" } }
+    }
+    if files < 2 { fail motion_judge.Trouble { why: "name two pictures (motion-judge compare --help says how)" } }
+    if a.place.is_none() && (a.dx != 0 || a.dy != 0) { fail motion_judge.Trouble { why: "--offset goes with --in-place" } }
+    if a.place.is_some() && a.options.only.is_some() { fail motion_judge.Trouble { why: "--in-place already names its region" } }
+    a
+}
+
+priv fn load(path: str) -> image.Image needs { std.sys.Fs } fails { motion_judge.Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail motion_judge.Trouble { why: "can't read $path" } }
+    let pic = image.decode(bytes, image.Caps.default()) catch { _ => fail motion_judge.Trouble { why: "can't decode $path" } }
+    if pic.w < 16 || pic.h < 16 { fail motion_judge.Trouble { why: "$path is too small" } }
+    pic
+}
+
+priv fn read_picture(path: str, scale: f64, marks: bool) -> (image.Image, Page) needs { std.sys.Fs } fails { motion_judge.Trouble } {
+    let pic = load(path)?
+    let page = if !marks { Page { w: 0, h: 0, ground: 0, marks: [] } } else { read(pic.pixels, pic.w.to_u64(), pic.h.to_u64(), scale) }
+    (pic, page)
+}
+
+priv fn corner(p: Option<Place>) -> str { if p is .Some(r) { "${plain(r.px[0], 0)},${plain(r.px[1], 0)} ${plain(r.px[2] - r.px[0], 0)}x${plain(r.px[3] - r.px[1], 0)}" } else { "-" } }
+
+/// The report as a person reads it: the causes, then what no cause covers.
+pub fn summary(r: Report) -> str {
+    let s = ""
+    let n = r.differences.len()
+    if r.mode == "in_place" { s.push(if n == 0 { "no differences in place\n" } else { "$n blobs differ in place\n" }) }
+    else if n == 0 { s.push("no differences: ${r.matched} marks match\n") }
+    else {
+        let high: u64 = 0
+        for d in r.differences { if d.severity == "high" { high += 1 } }
+        s.push("$n differences ($high high), ${r.causes.len()} shared causes; ${r.matched} marks matched\n")
+    }
+    if r.mode != "in_place" { s.push("the second stands ${signed(r.scroll_px, 2)} px down the page; ${r.out_of_view.len()} blocks out of the other's view\n") }
+    for c in r.causes {
+        s.push("  cause ${c.n}  ${c.kind}: ${c.text}")
+        if c.records.len() > 0 { s.push("  [#${c.records[0]}${if c.records.len() > 1 { " and ${c.records.len() - 1} more" } else { "" }}]") }
+        s.push("\n")
+    }
+    for d in r.differences {
+        if d.cause.is_some() { continue }
+        s.push("  #${d.n}  ${d.severity} ${d.kind} ${d.what}  first ${corner(d.first)}  second ${corner(d.second)}")
+        if d.kind == "moved" || d.kind == "resized" || d.kind == "spacing" || d.kind == "wrapped" { s.push("  dx ${signed(d.dx, 2)} dy ${signed(d.dy, 2)} dw ${signed(d.dw, 2)} dh ${signed(d.dh, 2)}") }
+        if d.kind == "colour" || d.kind == "pixels" { s.push("  ${d.first_colour ?? "-"} -> ${d.second_colour ?? "-"}") }
+        if d.note != "" { s.push("  (${d.note})") }
+        s.push("\n")
+    }
+    s
+}
+
+priv fn since(t: u64) -> str { "${plain((std.perf.now_ns() - t).to_f64() / 1.0e6, 1)} ms" }
+
+priv fn put(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { motion_judge.Trouble } {
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail motion_judge.Trouble { why: "can't write $path" } }
+}
+
+/// Runs the command; the exit status. What it would print goes onto `out`.
+pub fn command(args: Vec<str>, mut out: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { motion_judge.Trouble } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        out.push(HELP)
+        return 0
+    }
+    let ask = asked(args)?
+    let start = std.perf.now_ns()
+    let scale = ask.options.scale
+    let (one, two) = all { read_picture(ask.first, scale, ask.place.is_none())?, read_picture(ask.second, scale, ask.place.is_none())? }
+    let decoded = since(start)
+    if ask.place.is_none() && one.0.w != two.0.w { fail motion_judge.Trouble { why: "the pictures are ${one.0.w} and ${two.0.w} pixels wide" } }
+    let t = std.perf.now_ns()
+    let report = if ask.place is .Some(r) {
+        compare_in_place(one.0.pixels, one.0.w.to_u64(), one.0.h.to_u64(), two.0.pixels, two.0.w.to_u64(), two.0.h.to_u64(), r, ask.dx, ask.dy, ask.levels, ask.options) ?? fail motion_judge.Trouble { why: "the rectangle leaves one of the pictures" }
+    } else { compare(one.1, two.1, ask.options) }
+    let compared = since(t)
+    if ask.json != "" { put(ask.json, std.bytes.of_str("${std.json.format_pretty(std.json.encode(report)) ?? ""}\n"))? }
+    let pt = std.perf.now_ns()
+    if ask.picture != "" { put(ask.picture, draw(one.0, two.0, report).png())? }
+    out.push(summary(report))
+    if ask.time { std.sys.Stdio.eprintln("read both $decoded, compared $compared, picture ${since(pt)}, all ${since(start)}") }
+    if report.differences.is_empty() && report.causes.is_empty() { 0 } else { 1 }
+}

@@ -1,0 +1,118 @@
+/// One rectangle of the first picture against the same of the second, pixel for pixel, with no matching: for what stands still, a bar or
+/// a panel's head. What differs is joined into blobs.
+namespace motion_judge.compare
+
+priv struct Patch { x0: u64, y0: u64, x1: u64, y1: u64, pixels: u64, worst: u32, first: u32, second: u32 }
+
+/// `rect` (whole pixels, inside the first picture) against the second `dx`, `dy` further on. Pixels no more than `levels` apart in
+/// any channel are the same. None when the rectangle leaves either picture.
+pub fn compare_in_place(a: [u8], aw: u64, ah: u64, b: [u8], bw: u64, bh: u64, rect: Rect, dx: i64, dy: i64, levels: i32, o: Options) -> Option<Report> {
+    let (left, top, right, foot) = (rect.x0.round().to_i64(), rect.y0.round().to_i64(), rect.x1.round().to_i64(), rect.y1.round().to_i64())
+    if left < 0 || top < 0 || right > aw.to_i64() || foot > ah.to_i64() || right <= left || foot <= top { return .None }
+    if left + dx < 0 || top + dy < 0 || right + dx > bw.to_i64() || foot + dy > bh.to_i64() { return .None }
+    let (x0, y0, x1, y1) = (left.to_u64(), top.to_u64(), right.to_u64(), foot.to_u64())
+    // runs of pixels that differ, joined across gaps of up to a point
+    let gap = o.scale.ceil().to_u64()
+    let up: Vec<u32> = []
+    let runs: Vec<Patch> = []
+    let rows: Vec<u64> = []
+    for y in y0..y1 {
+        let first = runs.len()
+        rows.push(first)
+        let from_a = y * aw
+        let from_b = (y.to_i64() + dy).to_u64() * bw
+        for x in x0..x1 {
+            let p = at(a, from_a + x)
+            let q = at(b, from_b + (x.to_i64() + dx).to_u64())
+            if near(p, q, levels) || skipped(o, x, y) { continue }
+            let off = apart(p, q)
+            let n = runs.len()
+            if n > first && x - runs[n - 1].x1 <= gap {
+                runs[n - 1].x1 = x + 1
+                runs[n - 1].pixels += 1
+                if off > runs[n - 1].worst { runs[n - 1].worst = off; runs[n - 1].first = p; runs[n - 1].second = q }
+                continue
+            }
+            up.push(n.to_u32())
+            runs.push(Patch { x0: x, y0: y, x1: x + 1, y1: y + 1, pixels: 1, worst: off, first: p, second: q })
+        }
+        let row = y - y0
+        for back in 1..=std.num.min(gap, row) {
+            let i = rows[row - back]
+            let end = rows[row - back + 1]
+            let j = first
+            while i < end && j < runs.len() {
+                if runs[i].x0 <= runs[j].x1 + gap && runs[j].x0 <= runs[i].x1 + gap { unite(mut up, i.to_u32(), j.to_u32()) }
+                if runs[i].x1 <= runs[j].x1 { i += 1 } else { j += 1 }
+            }
+        }
+    }
+    let slot: Vec<u64> = []
+    let out: Vec<Patch> = []
+    for i in 0..runs.len() {
+        let r = find(mut up, i.to_u32()).to_u64()
+        if r == i {
+            slot.push(out.len())
+            out.push(runs[i].clone())
+            continue
+        }
+        let k = slot[r]
+        slot.push(k)
+        out[k].x0 = std.num.min(out[k].x0, runs[i].x0)
+        out[k].x1 = std.num.max(out[k].x1, runs[i].x1)
+        out[k].y1 = std.num.max(out[k].y1, runs[i].y1)
+        out[k].pixels += runs[i].pixels
+        if runs[i].worst > out[k].worst { out[k].worst = runs[i].worst; out[k].first = runs[i].first; out[k].second = runs[i].second }
+    }
+    let found: Vec<Record> = []
+    let all: Vec<u64> = []
+    for p in out {
+        let n = found.len() + 1
+        all.push(n)
+        let box = Rect { x0: p.x0.to_f64(), y0: p.y0.to_f64(), x1: p.x1.to_f64(), y1: p.y1.to_f64() }
+        let size = p.pixels.to_f64() / (o.scale * o.scale)
+        found.push(Record {
+            n, kind: "pixels", what: "blob", severity: if p.worst > 150 && size > 4.0 { "high" } else if p.worst > 60 { "medium" } else { "low" },
+            first: .Some(placed(box, o.scale)), second: .Some(placed(box.shift(dx.to_f64(), dy.to_f64()), o.scale)),
+            first_colour: .Some(hex(p.first)), second_colour: .Some(hex(p.second)), pixels: .Some(p.pixels), note: "${p.pixels} pixels differ, by up to ${p.worst} levels in all"
+        })
+    }
+    let causes: Vec<Cause> = []
+    if !found.is_empty() {
+        // does it fit better a little to one side?
+        let step = std.num.max((((x1 - x0) * (y1 - y0)).to_f64() / 200000.0).sqrt().ceil().to_u64(), 1)
+        let here: u64 = 0
+        let least: u64 = 0
+        let (bx, by) = (0i64, 0i64)
+        for k in 0..49i64 {
+            // the middle first
+            let turn = (k + 24) % 49
+            let (mx, my) = (turn % 7 - 3, turn / 7 - 3)
+            if left + dx + mx < 0 || top + dy + my < 0 || right + dx + mx > bw.to_i64() || foot + dy + my > bh.to_i64() { continue }
+            let sum: u64 = 0
+            let y = y0
+            while y < y1 {
+                let x = x0
+                while x < x1 {
+                    if !skipped(o, x, y) { sum += apart(at(a, y * aw + x), at(b, (y.to_i64() + dy + my).to_u64() * bw + (x.to_i64() + dx + mx).to_u64())).to_u64() }
+                    x += step
+                }
+                y += step
+            }
+            if k == 0 { here = sum; least = sum } else if sum < least { least = sum; bx = mx; by = my }
+        }
+        if (bx != 0 || by != 0) && least * 5 < here * 3 {
+            causes.push(Cause { n: 1, kind: "offset", count: found.len(), offset_x_pt: .Some(round3(bx.to_f64() / o.scale)), offset_y_pt: .Some(round3(by.to_f64() / o.scale)),
+                text: "the second sits x ${signed(bx.to_f64(), 0)}, y ${signed(by.to_f64(), 0)} px off: laid there, ${plain(least.to_f64() * 100.0 / here.to_f64(), 0)}% of the difference is left", records: move all })
+            for i in 0..found.len() { found[i].cause = .Some(1) }
+        }
+    }
+    let shifts: Vec<Shift> = [Shift { first_y: 0.0, second_y: 0.0, dy: dy.to_f64(), dx: dx.to_f64() }]
+    .Some(Report { mode: "in_place", first_size: [aw, ah], second_size: [bw, bh], px_per_pt: o.scale, tolerance_px: o.tolerance, scroll_px: dy.to_f64(), matched: 0, out_of_view: [], causes: move causes, differences: move found, shifts: move shifts })
+}
+
+@inline
+priv fn skipped(o: Options, x: u64, y: u64) -> bool {
+    for i in o.ignore { if i.holds(x.to_f64() + 0.5, y.to_f64() + 0.5) { return true } }
+    false
+}

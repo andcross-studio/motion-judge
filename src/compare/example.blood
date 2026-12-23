@@ -1,0 +1,26 @@
+/// Two drawn pages to try `compare` on: the second has one line moved, one colour changed and one word missing.
+namespace motion_judge.compare
+
+/// A page of 375 x 400 points at three pixels to the point. `changed` plants the faults.
+pub fn example(changed: bool) -> motion_judge.Canvas {
+    let c = motion_judge.Canvas.new(1125, 1200, 3, 255)
+    let black = motion_judge.Ink.grey(20)
+    c.text("In the beginning", 60, 130, 7.0, black)
+    // John 1:1-2, Berean Standard Bible (public domain)
+    let lines = ["In the beginning was the Word", "and the Word was with God", "and the Word was God", "He was with God", "in the beginning"]
+    for k in 0..lines.len() {
+        let x: u64 = if changed && k == 1 { 66 } else { 60 }                   // moved 2 pt to the right
+        for word in lines[k].split(" ") {
+            if !(changed && k == 3 && word == "with") { c.text(word, x, 280 + 90 * k, 5.0, black) }      // missing
+            x += motion_judge.text_width(word, 5.0) + 25
+        }
+    }
+    let blue = motion_judge.Ink { r: 40, g: 90, b: 200 }
+    let green = motion_judge.Ink { r: 30, g: 140, b: 90 }
+    c.fill(60, 780, 1065, 930, if changed { green } else { blue })
+    c.text("Read on", 450, 872, 5.0, motion_judge.Ink.grey(255))
+    c.fill(60, 1020, 1065, 1023, motion_judge.Ink.grey(190))
+    c.text("Search", 60, 1110, 5.0, black)
+    c.text("Notes", 900, 1110, 5.0, black)
+    c
+}

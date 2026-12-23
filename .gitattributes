@@ -1,0 +1,2 @@
+# The program is all Blood, which GitHub's language bar doesn't know yet. Without this the bar shows only the shell scripts around it.
+*.sh linguist-detectable=false
