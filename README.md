@@ -1,5 +1,7 @@
 # motion-judge
 
+![motion-judge finds vertical jank in screen recordings. Written in the Blood programming language. Four frames of a page scrolling: in the middle two, the bar is blank for 50 ms.](art/motion-judge.png)
+
 Reads every frame of a screen recording and says where an animation or a drag is janky, and when. It is plain code, with
 no AI model: the same video gives the same answer every time.
 
