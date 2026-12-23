@@ -1,13 +1,13 @@
 #!/bin/bash
 # Watches five rings while recordings are played into them, as a simulator would: one phone restarts, one works meanwhile, one loses
 # pictures, one never comes, one is switched off at first and again at the end.
-# tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 100 s
+# tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 2 min
 set -u
 export BLOOD_THREADS=1      # the waiting threads must not depend on it
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out3 out4 off r w l n s q p a b said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out-* out4 off r w l n s q p a b said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2>/dev/null; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
@@ -48,10 +48,16 @@ repeated=$(sed -n 's/.*published [0-9]*, \([0-9]*\) repeated.*/\1/p' played.repe
 check "the pictures that repeat the one before are counted ($repeated)" "[ $repeated -ge 30 ] && grep -q '^repeats: .*none missed; $repeated more only repeated the one before' said2"
 if [ "$(uname)" = Linux ]; then
   ffmpeg -v error -y -stream_loop 7 -i clips/smooth.mp4 -c copy long.mp4
-  "$J" --watch paused="$T/p" --out out3 --seconds 17 --min-free 0 > said3 & watcher=$!
-  "$J" --play long.mp4 "$T/p" 2> played.paused & player=$!
-  sleep 5; kill -STOP $watcher; sleep 5; kill -CONT $watcher; wait $player; wait $watcher
-  check "a watcher that stood still says what it missed, and what was held back" "grep -Eq '^paused: .* [0-9]+ MISSED .*; [0-9]+ HELD BACK .*not seen: [0-9]+' said3"
+  pause() { # NAME PIDS…: watches a long clip, and stops these processes of it for 5 s; "all" is the watcher and its helpers
+    "$J" --watch paused="$T/p" --out "out-$1" --seconds 17 --min-free 0 > "said-$1" & watcher=$!
+    "$J" --play long.mp4 "$T/p" 2> played.paused & player=$!
+    sleep 5; pids=$watcher; [ "$2" = all ] && pids="$watcher $(pgrep -P $watcher)"
+    kill -STOP $pids; sleep 5; kill -CONT $pids; wait $player; wait $watcher; rm -f "$T/p"
+  }
+  pause reader watcher
+  check "a reader that stood still says what it missed; its helper kept the simulator going" "grep -Eq '^paused: .* [0-9]+ MISSED ' said-reader && ! grep -q 'HELD BACK' said-reader"
+  pause both all; cp said-both said3
+  check "when both stood still, it says what was missed and what was held back" "grep -Eq '^paused: .* [0-9]+ MISSED .*; [0-9]+ HELD BACK .*not seen: [0-9]+' said3"
   held=$(sed -n 's/.* \([0-9]*\) HELD BACK.*/\1/p' said3); drew=$(sed -n 's/drew \([0-9]*\) .*/\1/p' played.paused)
   check "nothing is left out of the count (but the still end, which the simulator had not reported yet)" "awk '{ n = \$2 }  /MISSED/ { for (i = 1; i <= NF; i++) { if (\$(i+1) ~ /^MISSED/) m = \$i; if (\$(i+1) == \"HELD\") h = \$i; if (\$(i+1) == \"more\") s = \$i } } NR == 1 { print n + m + h + s }' said3 | { read -r all; [ \$((all - $drew)) -ge -8 ] && [ \$all -le $drew ]; }"
 fi
@@ -66,5 +72,5 @@ done
 wait $watcher
 check "two phones that start together hold nothing back, four times (at least $least of 90)" "[ $least -ge 88 ] && ! grep -q 'HELD BACK' said4"
 check "nothing is held back while it watches" "! grep -q 'HELD BACK' said && ! grep -q 'HELD BACK' said2"
-cat said said2 said3 said4 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
+cat said said2 said-* said4 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
 exit $bad
