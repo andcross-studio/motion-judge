@@ -45,12 +45,30 @@ cyan, and what agrees is grey (so a changed colour is murky there). On the right
 
 ## Quick start
 
-Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
-[releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. For recordings
-you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in 2.2.0. Then:
+On a Mac with Apple silicon:
 
 ```sh
-tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-macos-arm64.tar.gz
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
+grep macos-arm64 SHA256SUMS.txt | shasum -a 256 -c -                 # says OK
+tar xzf motion-judge-macos-arm64.tar.gz motion-judge         # one file: put it where you like
+```
+
+On Linux x86-64:
+
+```sh
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
+grep linux-x86_64 SHA256SUMS.txt | sha256sum -c -                 # says OK
+tar xzf motion-judge-linux-x86_64.tar.gz motion-judge         # one file: put it where you like
+```
+
+If you downloaded it in a browser, macOS may refuse to open it, as it isn't signed: `xattr -d com.apple.quarantine motion-judge`.
+
+For recordings you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in
+2.2.0. Then:
+
+```sh
 ./motion-judge --examples clips                         # draws short clips and two pages, with planted faults
 ./motion-judge clips/flash.mp4
 ./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
@@ -293,6 +311,8 @@ In two pictures:
 
 - **It doesn't read.** Two words of the same shape are the same word to it.
 - **It doesn't know which is right,** or whether a difference was meant.
+- **A word missing from the middle of a line,** with its gap left open, is two differences in 2.2.0: the end of that line is missing, and a
+  new one is extra. The code here already counts it as one.
 - **Letters up to a pixel off** in a line that is right as a whole are one difference for the line: programs often put letters on whole pixels.
 - **Very faint ink is missed:** less than about 12 levels a channel from what is behind it.
 - **Photographs and what shows through a blur** are not understood, only seen as marks. Leave them out with `--ignore`, or compare them
