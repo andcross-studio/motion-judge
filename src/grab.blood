@@ -1,0 +1,79 @@
+/// Follows the thing the finger took hold of, to see where the finger left it and where it came to rest.
+namespace motion_judge
+
+/// The strip of screen that is followed: as high as a panel's bar, so that what is above and below may change.
+const GRIP: u64 = 24
+/// Going back this far (pt) is not settling on a stop close by. In 266 recorded drags that took up to 146.
+const FAR_BACK: f64 = 150.0
+
+/// What a caller may want to know that is not a fault by itself.
+pub struct Note {
+    ms: i64
+    kind: str
+    left_at: f64
+    rest_at: f64
+    text: str
+}
+
+/// Where the strip at `from` of `first` is in `now`: the best match, and of equally good ones the nearest to `was`. `.None` when
+/// it isn't on the screen; `spread` is the strip's own sum of squares around its mean.
+priv fn find(first: [u8], from: u64, now: [u8], h: u64, was: u64, spread: f64) -> Option<u64> {
+    let fit: Vec<u64> = Vec.with_capacity(h)
+    let best = std.u64.MAX
+    for y in TOP..h - GRIP + 1 {
+        let v = strip_ssd(now, y * STRIDE, first, from * STRIDE, GRIP, std.u64.MAX)
+        fit.push(v)
+        best = std.num.min(best, v)
+    }
+    if best.to_f64() >= 0.35 * spread { return .None }
+    let good = best.to_f64() * 1.5 + 2.0 * (GRIP * W).to_f64()
+    let at: Option<u64> = .None
+    for k in 0..fit.len() {
+        if fit[k].to_f64() > good { continue }
+        let y = TOP + k
+        if at is .Some(b) && apart(b, was) <= apart(y, was) { continue }
+        at = .Some(y)
+    }
+    at
+}
+
+priv fn apart(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Did it go back far once the finger let go, or to where it started? The two clocks are only lined up roughly, so this looks at how
+/// far it came in the finger's direction, less what the finger itself took back, and at where it is in the last picture.
+pub fn notes(f: Film, touch: Touch) -> Vec<Note> {
+    let s = touch.samples.view_of()
+    let n = f.g.len()
+    let y0 = s[0].y
+    let travel = s[s.len() - 1].y - y0
+    if n < 2 || travel.abs() < 24.0 || f.h < TOP + GRIP { return [] }
+    let way = sign(travel)
+    let furthest: f64 = 0.0
+    for p in s { furthest = std.num.max(furthest, way * (p.y - y0)) }
+    let from = std.num.clamp((y0 - 12.0).to_i64(), TOP.to_i64(), (f.h - GRIP).to_i64()).to_u64()
+    let first = f.g[0].view_of()
+    let spread = strip_spread(first, from * STRIDE, GRIP)
+    if spread < 36.0 * (GRIP * W).to_f64() { return [] }     // too plain to follow
+    let was = from
+    let far: f64 = 0.0
+    let when: u64 = 0
+    let rest: f64 = 0.0
+    for t in 0..n {
+        let .Some(y) = find(first, from, f.g[t].view_of(), f.h, was, spread) else {
+            if t + 1 == n { return [] }                      // it left the screen
+            continue
+        }
+        was = y
+        rest = way * (y.to_f64() - from.to_f64())
+        if rest >= far {
+            far = rest
+            when = t
+        }
+    }
+    let left = far - (furthest - way * travel)
+    let back = left - rest
+    if back <= FAR_BACK && (back < 48.0 || rest.abs() > left / 4.0) { return [] }
+    let left_at = y0 + way * left
+    let rest_at = y0 + way * rest
+    [Note { ms: whole(f.at[when]), kind: "sprang-back", left_at, rest_at, text: "the finger left it at ${plain(left_at)} pt, it came to rest at ${plain(rest_at)} pt" }]
+}

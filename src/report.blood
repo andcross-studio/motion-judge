@@ -6,6 +6,7 @@ pub struct Report {
     readable: bool
     verdict: Verdict
     finger: Option<Vec<FingerEvent>>
+    notes: Vec<Note>              // not findings: they don't change the result
 }
 
 pub fn Report.findings(r: Report) -> u64 {
@@ -53,6 +54,14 @@ pub fn Report.json(r: Report) -> str {
                 o.push_str(", \"kind\": \"${f[k].kind}\", \"text\": ")
                 quoted(mut o, f[k].text)
                 if f[k].parts > 0 { o.push_str(", \"parts\": ${f[k].parts}") }
+                o.push_str("}")
+            }
+            o.push_str("], \"notes\": [")
+            for k in 0..r.notes.len() {
+                let n = r.notes[k]
+                if k > 0 { o.push_str(", ") }
+                o.push_str("{\"ms\": ${n.ms}, \"kind\": \"${n.kind}\", \"left_at\": ${plain(n.left_at)}, \"rest_at\": ${plain(n.rest_at)}, \"text\": ")
+                quoted(mut o, n.text)
                 o.push_str("}")
             }
             o.push_str("]")

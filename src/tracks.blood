@@ -23,12 +23,12 @@ pub struct Tracks {
 priv const SIZE: f64 = 9000.0          // BAND * W
 priv const NAN: f64 = 0.0 / 0.0
 
-/// The squared differences between a band of `a` and one of `b`, given up (`u64.MAX`) once they reach `limit`.
+/// The squared differences between `rows` rows (a multiple of 4) of `a` and of `b`, given up (`u64.MAX`) once they reach `limit`.
 @overflow(wrap)
-priv fn band_ssd(a: [u8], a0: u64, b: [u8], b0: u64, limit: u64) -> u64 {
+pub fn strip_ssd(a: [u8], a0: u64, b: [u8], b0: u64, rows: u64, limit: u64) -> u64 {
     let total: u64 = 0
     let row: u64 = 0
-    while row < BAND {
+    while row < rows {
         let sum = std.simd.i32x8.splat(0)
         for r in row..row + 4 {
             let p = a0 + r * STRIDE
@@ -47,23 +47,28 @@ priv fn band_ssd(a: [u8], a0: u64, b: [u8], b0: u64, limit: u64) -> u64 {
     total
 }
 
-/// Is a band's standard deviation at least 6? In whole numbers: n·Σx² − (Σx)² ≥ 36·n².
+/// The sum of squares of some rows around their mean, times how many pixels they have: whole numbers, so nothing is rounded.
 @overflow(wrap)
-priv fn has_detail(b: [u8], b0: u64) -> bool {
+priv fn scaled_spread(b: [u8], b0: u64, rows: u64) -> u64 {
     let ones = std.simd.i16x16.splat(1)
     let sum = std.simd.i32x8.splat(0)
     let squares = std.simd.i32x8.splat(0)
     let k = b0
-    while k < b0 + BAND * STRIDE {
+    while k < b0 + rows * STRIDE {
         let x = std.simd.i16x16.widen_u8(std.simd.u8x16.load_slice(b, k))
         sum = sum + std.simd.i16x16.madd(x, ones)
         squares = squares + std.simd.i16x16.madd(x, x)
         k += 16
     }
     let s = std.simd.i32x8.reduce_add(sum).to_u64()
-    let n = BAND * W
-    n * std.simd.i32x8.reduce_add(squares).to_u64() - s * s >= 36 * n * n
+    rows * W * std.simd.i32x8.reduce_add(squares).to_u64() - s * s
 }
+
+/// The sum of squares of some rows around their mean.
+pub fn strip_spread(b: [u8], b0: u64, rows: u64) -> f64 { scaled_spread(b, b0, rows).to_f64() / (rows * W).to_f64() }
+
+/// Is a band's standard deviation at least 6?
+priv fn has_detail(b: [u8], b0: u64) -> bool { scaled_spread(b, b0, BAND) >= 36 * (BAND * W) * (BAND * W) }
 
 /// The bands of the step from picture `t - 1` to picture `t`.
 priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
@@ -104,7 +109,7 @@ priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
         let home = y - y0
         // Only the best place, a second place as good (under 1.6 times the best plus 2) and home matter, so a place is given up as soon
         // as it can be none of them. Looking near the likely shift first makes that soon.
-        let still = band_ssd(a, b0, b, b0, std.u64.MAX)
+        let still = strip_ssd(a, b0, b, b0, BAND, std.u64.MAX)
         let best = still
         for p in 0..places { m[p] = std.u64.MAX }
         m[home] = still
@@ -118,7 +123,7 @@ priv fn step(g: [Vec<u8>], t: u64, h: u64, ys: [u64]) -> Step {
                 let p = if side == 0 { start + d } else { start - d }
                 if p == home { continue }
                 let limit = (best.to_f64() * 1.6 + 2.0 * SIZE).to_u64() + 1
-                let v = band_ssd(a, (y0 + p) * STRIDE, b, b0, limit)
+                let v = strip_ssd(a, (y0 + p) * STRIDE, b, b0, BAND, limit)
                 m[p] = v
                 if v < best { best = v }
             }

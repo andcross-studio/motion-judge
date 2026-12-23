@@ -12,6 +12,7 @@ pub struct Clip {
     /// Leaves out every fifth picture, as a busy recorder does, but none near the fault.
     uneven: bool
     want: str                     // the kind of finding, or "" for none
+    note: bool                    // must it be noted that the panel sprang back?
 }
 
 // John 1:1-3, Berean Standard Bible (public domain)
@@ -65,7 +66,7 @@ priv fn scroll(p: Canvas, fault: str, uneven: bool) -> Clip {
         frames.push(c.px.clone())
     }
     let name = if fault == "" { "smooth" } else { fault.clone() }
-    Clip { name: if uneven { "uneven-$name" } else { name.clone() }, frames, finger: [], began: 0.0, uneven, want: fault.clone() }
+    Clip { name: if uneven { "uneven-$name" } else { name.clone() }, frames, finger: [], began: 0.0, uneven, want: fault.clone(), note: false }
 }
 
 /// A finger dragging up by `pace` a picture for `n` pictures, and the page at each of `places`.
@@ -74,14 +75,14 @@ priv fn drag(p: Canvas, name: str, want: str, pace: f64, n: u64, places: Vec<u64
     for y in places { frames.push(view_at(p, y)) }
     let finger: Vec<Sample> = []
     for t in 0..n { finger.push(Sample { ms: whole(t.to_f64() * 1000.0 / 60.0).to_f64(), x: 180.0, y: 600.0 - pace * t.to_f64() }) }
-    Clip { name: name.clone(), frames, finger, began: 200.0, uneven: false, want: want.clone() }
+    Clip { name: name.clone(), frames, finger, began: 200.0, uneven: false, want: want.clone(), note: false }
 }
 
 /// A tap at 500 ms, and a page that changes at picture `answer` of 180.
 priv fn tap(p: Canvas, name: str, want: str, answer: u64) -> Clip {
     let frames: Vec<Vec<u8>> = []
     for t in 0..180u64 { frames.push(view_at(p, if t < answer { 0 } else { 30 + 7 })) }
-    Clip { name: name.clone(), frames, finger: [Sample { ms: 500.0, x: 50.0, y: 300.0 }, Sample { ms: 570.0, x: 50.0, y: 300.0 }], began: 0.0, uneven: false, want: want.clone() }
+    Clip { name: name.clone(), frames, finger: [Sample { ms: 500.0, x: 50.0, y: 300.0 }, Sample { ms: 570.0, x: 50.0, y: 300.0 }], began: 0.0, uneven: false, want: want.clone(), note: false }
 }
 
 pub fn clips() -> Vec<Clip> {
@@ -104,11 +105,19 @@ pub fn clips() -> Vec<Clip> {
     let after = follows.clone()
     for t in 1..12u64 { after.push(1495 - 24 * t) }
     stuck.push(1230)
-    out.push(drag(p, "drag", "wrong-way", 4.0, 90, sprung))
+    let shown = drag(p, "drag", "wrong-way", 4.0, 90, sprung)
+    shown.note = true
+    out.push(move shown)
     out.push(drag(p, "drag-follows", "", 5.0, 60, follows))
     out.push(drag(p, "drag-against", "wrong-way", 5.0, 60, against))
     out.push(drag(p, "drag-stuck", "unmoved", 5.0, 60, stuck))
-    out.push(drag(p, "drag-springs-back-after", "", 5.0, 60, after))
+    // let go at 295: back to 31, or onto a stop 60 pt back
+    let settles = follows.clone()
+    for t in 1..11u64 { settles.push(1495 - 6 * t) }
+    let back = drag(p, "drag-springs-back-after", "", 5.0, 60, after)
+    back.note = true
+    out.push(move back)
+    out.push(drag(p, "drag-settles-close-by", "", 5.0, 60, settles))
     out.push(tap(p, "tap-answered", "", 42))
     out.push(tap(p, "tap-slow", "slow", 120))
     out.push(tap(p, "tap-ignored", "ignored", 180))
