@@ -50,8 +50,8 @@ On a Mac with Apple silicon:
 ```sh
 curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-macos-arm64.tar.gz
 curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
-grep macos-arm64 SHA256SUMS.txt | shasum -a 256 -c -                 # says OK
-tar xzf motion-judge-macos-arm64.tar.gz motion-judge         # one file: put it where you like
+grep macos-arm64 SHA256SUMS.txt | shasum -a 256 -c -
+tar xzf motion-judge-macos-arm64.tar.gz motion-judge
 ```
 
 On Linux x86-64:
@@ -59,17 +59,19 @@ On Linux x86-64:
 ```sh
 curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/motion-judge-linux-x86_64.tar.gz
 curl -fsSLO https://github.com/andcross-studio/motion-judge/releases/download/v2.2.0/SHA256SUMS.txt
-grep linux-x86_64 SHA256SUMS.txt | sha256sum -c -                 # says OK
-tar xzf motion-judge-linux-x86_64.tar.gz motion-judge         # one file: put it where you like
+grep linux-x86_64 SHA256SUMS.txt | sha256sum -c -
+tar xzf motion-judge-linux-x86_64.tar.gz motion-judge
 ```
+
+The third line checks the download and says OK. The program is one file: put it where you like.
 
 If you downloaded it in a browser, macOS may refuse to open it, as it isn't signed: `xattr -d com.apple.quarantine motion-judge`.
 
 For recordings you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in
-2.2.0. Then:
+2.2.0. `--examples` draws short clips and two pages, most with a planted fault, to try it on:
 
 ```sh
-./motion-judge --examples clips                         # draws short clips and two pages, with planted faults
+./motion-judge --examples clips
 ./motion-judge clips/flash.mp4
 ./motion-judge clips/drag.mp4 --touch clips/drag.touch.json
 ./motion-judge compare clips/first.png clips/second.png --picture clips/compared.png
