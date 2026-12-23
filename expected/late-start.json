@@ -1,0 +1,9 @@
+{
+ "video": "late-start.mp4",
+ "result": "clean",
+ "frames": 49,
+ "seconds": 1.9,
+ "moving_frames": 41,
+ "cuts_ms": [],
+ "events": []
+}

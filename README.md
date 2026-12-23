@@ -51,6 +51,8 @@ From the video alone:
 | `pop` | a large part was replaced in one frame in the middle of a movement |
 | `freeze` | it stood still for 80 ms or more in the middle of a movement |
 
+A page that rests, is somewhere else in the next picture and stays there for 1.5 s is a `jump` too, up to 400 pt away.
+
 A `jump` or `backtrack` in only a part of the screen also says how many other bands moved on normally.
 
 With `--touch`:

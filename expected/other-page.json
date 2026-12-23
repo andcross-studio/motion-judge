@@ -1,0 +1,9 @@
+{
+ "video": "other-page.mp4",
+ "result": "clean",
+ "frames": 20,
+ "seconds": 0.8,
+ "moving_frames": 13,
+ "cuts_ms": [],
+ "events": []
+}

@@ -7,7 +7,8 @@ const HELP: str = """
       Judges each ring's screen until N seconds are over (or for good). DIR/findings.tsv gets a line for each finding: time (UTC), name,
       kind, top and bottom of the bands (pt of a screen 375 wide), bands, size, the last command sent to that name in the 2 s before
       it (FILE: time, name, command), for a jump, backtrack or pop how many other bands moved on
-      normally, and whether the pictures around it came "even" or "uneven". DIR/watched.tsv gets a line a minute for each: pictures, missed, moving, and drawn but
+      normally, and whether the pictures around it came "even" or "uneven" ("still":
+      nothing moved before and after). DIR/watched.tsv gets a line a minute for each: pictures, missed, moving, and drawn but
       the same as the one before. DIR/gaps.tsv says what was
       not seen: from, to, name, "off" and "back" while DIR/NAME exists (--off: then nothing is read, and the simulator isn't asked for
       pictures), "missed" and how many pictures, or "gone" and "back" when a ring disappears and returns (the others are
@@ -125,7 +126,7 @@ priv fn Phone.write(p: Phone, events: Vec<motion_judge.Event>, dir: str, command
     for e in events {
         if e.kind == "freeze" { continue }
         let ns = p.start.to_i64() + e.ms * 1_000_000
-        text.push("${stamp(ns)}\t${p.name}\t${e.kind}\t${e.y}\t${e.bottom}\t${e.bands}\t${std.text.fmt_f64_fixed_ties_even(e.size, 2)}\t${before(sent, p.name, ns / 1_000_000_000)}\t${e.rest}\t${if e.uneven { "uneven" } else { "even" }}\n")
+        text.push("${stamp(ns)}\t${p.name}\t${e.kind}\t${e.y}\t${e.bottom}\t${e.bands}\t${std.text.fmt_f64_fixed_ties_even(e.size, 2)}\t${before(sent, p.name, ns / 1_000_000_000)}\t${e.rest}\t${e.pace}\n")
     }
     add("$dir/findings.tsv", text)?
 }
@@ -163,12 +164,15 @@ priv fn note_gap(dir: str, from: i64, to: str, name: str, what: str, n: u64) nee
     add("$dir/gaps.tsv", "${stamp(from)}\t$to\t$name\t$what\t$n\n")?
 }
 
+/// Now, in the times of this stretch, ms.
+priv fn Phone.now(p: Phone) -> f64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns - p.start.to_i64()).to_f64() / 1_000_000.0 }
+
 /// It is not watched any more, because its ring is "gone" or it was switched "off": ends the stretch and says so, once.
 priv fn Phone.leave(mut p: Phone, why: str, dir: str, commands: str) needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     if !p.here && p.why == why { return }
     p.settle(dir, true)?
     p.moving += p.live.moved()
-    let events = p.live.cut()
+    let events = p.live.cut(p.now())
     p.write(events, dir, commands)?
     p.here = false
     p.why = why.clone()
@@ -295,7 +299,7 @@ priv fn tally(mut phones: Vec<Phone>, dir: str, commands: str, over: bool) needs
     for p in mut phones {
         p.settle(dir, over)?
         let moving = p.moving + p.live.moved()
-        let events = if over { p.live.cut() } else { p.live.take() }
+        let events = if over { p.live.cut(p.now()) } else { p.live.take() }
         p.write(events, dir, commands)?
         text.push("${stamp(std.sys.Clock.wall().ns)}\t${p.name}\t${p.pictures}\t${p.missed}\t${moving - p.told}\t${p.same}\n")
         p.same = 0
@@ -367,7 +371,7 @@ priv fn Phone.turn(mut p: Phone, mut ring: Ring, dir: str, commands: str) -> (bo
         p.missed += missed
         if missed > 0 {
             p.moving += p.live.moved()
-            let events = p.live.cut()
+            let events = p.live.cut(0.0)
             p.write(events, dir, commands)?
             note_gap(dir, p.seen.to_i64(), stamp(ns.to_i64()), p.name, "missed", missed)?
         }
@@ -481,6 +485,7 @@ priv fn place_of(f: Vec<str>) -> (u64, str) {
     let kind = f[2].clone()
     if kind == "flash" || kind == "backtrack" { return (0, kind) }
     let part = f.len() > 8 && (std.num.parse_u64(f[8]) ?? 0) >= 4
+    if kind == "jump" && f.len() > 9 && f[9] == "still" { return (0, "jump, the page had rested") }
     if kind == "jump" && part { return (0, "jump, the rest moved on") }
     if (kind == "jump" || kind == "pop") && !part && f.len() > 9 && f[9] == "uneven" { return (2, "uneven pace") }
     (1, kind)

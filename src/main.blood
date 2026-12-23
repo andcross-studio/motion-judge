@@ -41,7 +41,7 @@ priv fn trouble(e: std.sys.IoError) -> Trouble { Trouble { why: "${e}" } }
 /// Judges a film already read. The last value is the shift between the finger's clock and the recording's.
 pub fn weigh(f: Film, touch: Option<Touch>) -> (Verdict, Option<Vec<FingerEvent>>, Vec<Note>, f64) needs { std.tasks.Tasks } {
     let tr = tracks(f)
-    let v = if f.g.len() >= 8 { judge(tr, f.at) } else { Verdict { frames: f.g.len(), seconds: f.end / 1000.0, moving: 0, cuts: [], events: [] } }
+    let v = if f.g.len() >= 8 { judge(tr, f.at, f.end) } else { Verdict { frames: f.g.len(), seconds: f.end / 1000.0, moving: 0, cuts: [], events: [] } }
     if touch is .Some(t) {
         let (finger, shift) = follow(tr, f.at, f.end, t)
         return (v, .Some(finger), notes(f, t), shift)
