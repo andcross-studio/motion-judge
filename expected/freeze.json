@@ -1,0 +1,20 @@
+{
+ "video": "freeze.mp4",
+ "result": "findings",
+ "frames": 70,
+ "seconds": 1.4,
+ "moving_frames": 51,
+ "cuts_ms": [],
+ "events": [
+  {
+   "frame": 43,
+   "ms": 867,
+   "kind": "freeze",
+   "size": 133.33,
+   "y": 0,
+   "text": "133 ms still in the middle of a movement",
+   "bands": 1,
+   "bottom": 24
+  }
+ ]
+}

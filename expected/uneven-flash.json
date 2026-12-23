@@ -1,0 +1,20 @@
+{
+ "video": "uneven-flash.mp4",
+ "result": "findings",
+ "frames": 65,
+ "seconds": 1.4,
+ "moving_frames": 49,
+ "cuts_ms": [],
+ "events": [
+  {
+   "frame": 36,
+   "ms": 750,
+   "kind": "flash",
+   "size": 0.99,
+   "y": 620,
+   "text": "50 ms",
+   "bands": 2,
+   "bottom": 668
+  }
+ ]
+}

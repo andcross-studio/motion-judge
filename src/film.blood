@@ -56,6 +56,7 @@ pub fn widen_rows(tight: [u8], h: u64, mut wide: [u8]) {
 }
 
 /// Why a recording could not be read.
+@derive(Copy)
 pub enum ReadError { NoFfmpeg, Unreadable }
 
 /// The size in a picture's header ("P5\n375 815\n255\n") and the header's length, or `.None` until all of it has arrived.
@@ -114,7 +115,6 @@ pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { R
     let film = Film.new(0)
     let seen: u64 = 0
     // Times come with the log, at the end. Until then a picture's number stands for its time.
-    let numbers: Vec<u64> = []
     let data = std.bytes.Bytes.new()
     let wide: Vec<u8> = []
     let broken = false
@@ -147,7 +147,7 @@ pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { R
     if film.g.len() == 0 || broken { fail .Unreadable }
     let times = shown_at(out.stderr)
     if times.len() < seen { fail .Unreadable }
-    for k in 0..film.at.len() { film.at[k] = times[film.at[k].to_u64()] }
+    for ms in mut film.at { ms = times[ms.to_u64()] }
     film.end = times[seen - 1]
     film
 }

@@ -152,8 +152,9 @@ It builds with [Blood](https://blood-lang.org) 0.0.19, and on Linux also needs C
 
 - `motion-judge --selftest` plants each fault except `late` in a drawn page, checks that it is found, and that a smooth scroll and
   a good drag are not flagged. It repeats the faults with every fifth picture missing, as a busy recorder leaves them.
-- [expected/](expected) holds the findings for the same clips from the Python and OpenCV version this one replaced. CI judges the
-  clips again, from video files, and compares: the same kind of finding, in the same band, within one frame.
+- `motion-judge --selftest expected` also judges the clips as video files and compares with [expected/](expected), the findings of the
+  Python and OpenCV version this one replaced: the same kind of finding, in the same band, within one frame. CI runs it on Linux and
+  macOS.
 
 ## Limits
 

@@ -1,0 +1,16 @@
+{
+ "video": "tap-ignored.mp4",
+ "result": "findings",
+ "frames": 1,
+ "seconds": 3.0,
+ "moving_frames": 0,
+ "cuts_ms": [],
+ "events": [],
+ "finger": [
+  {
+   "ms": 500,
+   "kind": "ignored",
+   "text": "a tap at y 300 changed nothing"
+  }
+ ]
+}

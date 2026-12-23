@@ -127,7 +127,8 @@ pub fn follow(tr: Tracks, times: Vec<f64>, end: f64, touch: Touch) -> (Vec<Finge
     let shown: u64 = 0
     while at[0] + grid.len().to_f64() * frame < stop {
         let ms = at[0] + grid.len().to_f64() * frame
-        while shown + 1 < n && at[shown + 1] <= ms { shown += 1 }
+        // (times are rounded to the microsecond: a picture due at this very moment is there)
+        while shown + 1 < n && at[shown + 1] <= ms + 0.001 { shown += 1 }
         grid.push(ms)
         screen.push(path[shown])
     }

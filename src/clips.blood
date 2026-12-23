@@ -133,7 +133,8 @@ pub fn skipped(t: u64) -> bool { t % 5 == 2 && (t < 40 || t > 50) }
 pub fn Clip.save(c: Clip, dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command("ffmpeg")
     cmd.args = ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "gray", "-s", "${W}x$CLIP_H", "-r", "60", "-i", "pipe:0"]
-    if c.uneven { cmd.args.append_move(["-vf", "select=not(eq(mod(n\\,5)\\,2)*gte(abs(n-45)\\,6))"]) }
+    let double = "scale=2*iw:2*ih:flags=neighbor"      // a phone's pictures are larger than the 375 points they are judged at
+    cmd.args.append_move(["-vf", if c.uneven { "select=not(eq(mod(n\\,5)\\,2)*gte(abs(n-45)\\,6)),$double" } else { double }])
     cmd.args.append_move(["-fps_mode", "passthrough", "-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p", "file:$dir/${c.name}.mp4"])
     let child = std.sys.spawn_stdin(cmd)?
     let failed = false

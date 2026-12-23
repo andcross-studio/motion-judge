@@ -1,0 +1,18 @@
+{
+ "video": "drag-stuck.mp4",
+ "result": "findings",
+ "frames": 2,
+ "seconds": 1.2,
+ "moving_frames": 0,
+ "cuts_ms": [],
+ "events": [],
+ "finger": [
+  {
+   "ms": 0,
+   "to_ms": 1050,
+   "kind": "unmoved",
+   "text": "the finger went -30 pt in 300 ms and nothing moved",
+   "parts": 6
+  }
+ ]
+}

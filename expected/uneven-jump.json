@@ -1,0 +1,20 @@
+{
+ "video": "uneven-jump.mp4",
+ "result": "findings",
+ "frames": 65,
+ "seconds": 1.4,
+ "moving_frames": 49,
+ "cuts_ms": [],
+ "events": [
+  {
+   "frame": 36,
+   "ms": 750,
+   "kind": "jump",
+   "size": 48.1,
+   "y": 44,
+   "text": "-48 pt a frame; -9 around it",
+   "bands": 24,
+   "bottom": 764
+  }
+ ]
+}

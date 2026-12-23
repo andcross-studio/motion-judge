@@ -115,6 +115,13 @@ pub fn Canvas.text(mut c: Canvas, s: str, x: u64, y: u64, scale: f64, ink: Ink) 
     }
 }
 
+/// Text on a dark plate, so it can be read on top of a picture.
+priv fn Canvas.label(mut c: Canvas, s: str, x: u64, y: u64, scale: f64, ink: Ink) {
+    let tall = (7.0 * scale).to_u64()
+    c.fill(x - 4, y - tall - 4, x + text_width(s, scale), y + 4, Ink.grey(20))
+    c.text(s, x, y, scale, ink)
+}
+
 priv fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
     out.push_u32_be(data.len().to_u32())
     let from = out.len()
@@ -167,7 +174,7 @@ pub fn faults_picture(f: Film, v: Verdict) -> Option<Canvas> {
             c.picture(f.g[t].view_of(), f.h, k * W, top)
             c.frame(k * W + 1, top + std.num.max(e.y, 1), (k + 1) * W - 1, top + std.num.min(e.bottom, f.h - 2), RED)
         }
-        c.text("${e.kind} ${e.ms} ms", 8, top + 34, 2.5, RED)
+        c.label("${e.kind} ${e.ms} ms", 8, top + 34, 2.5, RED)
     }
     .Some(c)
 }
@@ -195,7 +202,7 @@ pub fn finger_picture(f: Film, touch: Touch, shift: f64) -> Canvas {
                 c.ring(left.to_i64() + x, top.to_i64() + y, 0.0, 4.0, ORANGE)
             }
         }
-        c.text("${plain(ms - first)} ms", left + W / 2 - 40, top + 30, 2.0, ORANGE)
+        c.label("${plain(ms - first)} ms", left + W / 2 - 40, top + 30, 2.0, ORANGE)
     }
     c
 }

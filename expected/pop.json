@@ -1,0 +1,20 @@
+{
+ "video": "pop.mp4",
+ "result": "findings",
+ "frames": 77,
+ "seconds": 1.4,
+ "moving_frames": 59,
+ "cuts_ms": [],
+ "events": [
+  {
+   "frame": 43,
+   "ms": 750,
+   "kind": "pop",
+   "size": 0.42,
+   "y": 284,
+   "text": "42% of the screen replaced in one frame, mid-movement",
+   "bands": 1,
+   "bottom": 308
+  }
+ ]
+}

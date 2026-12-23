@@ -1,0 +1,18 @@
+{
+ "video": "drag.mp4",
+ "result": "findings",
+ "frames": 89,
+ "seconds": 1.7,
+ "moving_frames": 87,
+ "cuts_ms": [],
+ "events": [],
+ "finger": [
+  {
+   "ms": 1200,
+   "to_ms": 1500,
+   "kind": "wrong-way",
+   "text": "the finger went -72 pt, the screen +120 pt",
+   "parts": 1
+  }
+ ]
+}

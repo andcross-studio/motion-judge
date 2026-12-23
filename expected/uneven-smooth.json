@@ -1,0 +1,9 @@
+{
+ "video": "uneven-smooth.mp4",
+ "result": "clean",
+ "frames": 65,
+ "seconds": 1.4,
+ "moving_frames": 49,
+ "cuts_ms": [],
+ "events": []
+}

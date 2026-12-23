@@ -155,7 +155,7 @@ pub fn main() -> u8 {
                 2
             }
         }
-        std.sys.Stdio.write_out(out) catch { _ => () }
+        std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 2 }
         code
     }
 }
