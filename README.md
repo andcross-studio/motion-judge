@@ -70,6 +70,9 @@ FINDINGS drag.mp4: 89 frames, 87 moving, 1 finding(s)
      1300 ms  note: sprang-back, the finger left it at 336 pt, it came to rest at 600 pt
 ```
 
+The 150 pt rest on one real case, a panel that sprang back 200 pt. In recorded drags, panels that settled on a stop as meant went back
+up to 146 pt.
+
 It follows the 24 pt high strip under the finger, so it says nothing when that strip is plain or leaves the screen.
 
 ## The touch file
