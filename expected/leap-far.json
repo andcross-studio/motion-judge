@@ -3,7 +3,7 @@
  "result": "findings",
  "frames": 20,
  "seconds": 0.8,
- "moving_frames": 13,
+ "moving_frames": 14,
  "cuts_ms": [],
  "events": [
   {
@@ -13,7 +13,7 @@
    "size": 160.0,
    "y": 44,
    "text": "-160 pt in one picture; the page rested before and after",
-   "bands": 19,
+   "bands": 17,
    "bottom": 596
   }
  ]

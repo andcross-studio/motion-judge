@@ -159,7 +159,7 @@ pub fn step_between(a: [u8], b: [u8], h: u64, ys: [u64]) -> Step {
         if out.un[i] < 0.06 { out.sh[i] = y.to_f64() - (y0 + k).to_f64() }
         hint = REACH + y0 + k - y
     }
-    out.leap = leap_between(a, b, h, ys, out)
+    out.leap = whole_leap(a, b, h, ys, out)
     out
 }
 
@@ -169,6 +169,35 @@ pub struct Leap { shift: f64, bands: u64, top: u64, bottom: u64 }
 
 /// How far a leap is looked for: half a screen.
 priv const FAR: u64 = 400
+
+/// The leap from picture `a` to `b`, if it explains the change. Where another page opens, some of its lines may be on the old one too, at
+/// another height; but most of what changed is new. When a page leaps, what changed has moved, but for the lines that came into
+/// view.
+priv fn whole_leap(a: [u8], b: [u8], h: u64, ys: [u64], s: Step) -> Leap {
+    let l = leap_between(a, b, h, ys, s)
+    if l.bands == 0 { return l }
+    let changed: f64 = 0.0
+    let moved: f64 = 0.0
+    let new: f64 = 0.0                         // came into view: from off the screen, or from under something that stood still
+    for i in 0..ys.len() {
+        let b0 = ys[i] * STRIDE
+        if s.raw[i] < 0.02 || !has_detail(b, b0) { continue }
+        changed += 1.0
+        let same = for d in 0..3u64 {
+            let from = ys[i].to_f64() - l.shift + d.to_f64() - 1.0
+            if from < 0.0 || from > (h - BAND).to_f64() { continue }
+            let s0 = from.to_u64() * STRIDE
+            if count_over(a[s0..s0 + BAND * STRIDE], b[b0..b0 + BAND * STRIDE], 0, BAND * STRIDE, 40).to_f64() / SIZE < 0.06 {
+                break true
+            }
+        } else { false }
+        let old = ys[i].to_f64() - l.shift
+        if same { moved += 1.0 }
+        else if old < ys[0].to_f64() || old > (h - BAND).to_f64() { new += 1.0 }
+        else if has_detail(b, old.to_u64() * STRIDE) && looks_same(a, b, old.to_u64()) { new += 1.0 }
+    }
+    if moved >= 0.5 * changed && moved >= 0.85 * (changed - new) { l } else { Leap { shift: 0.0, bands: 0, top: 0, bottom: 0 } }
+}
 
 /// Bands that moved within `REACH` are known already. When too few are, and four or more changed without an explanation, the page may have
 /// leapt further than that: then every band that changed is looked for
