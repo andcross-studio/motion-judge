@@ -57,6 +57,7 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
         let numbers_used: u64 = 0
         let repeats: u64 = 0                    // the same as the one before: not published either
         let shown_last: Vec<u8> = []
+        let again: u64 = 0                      // of those, announced again after a rest
         loop {
             while data.len() < w * h * 4 {
                 if (std.sys.IoChild.read_stdout_some(mut child, mut data) ?? 0) == 0 { break }
@@ -74,6 +75,21 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
             if std.sys.Clock.now() >= wanted && copied > 0 && std.sys.Clock.now() - shown < 1_000_000_000 { continue }      // held back
             if copied > 0 && wide.view_of() == shown_last.view_of() {
                 repeats += 1
+                if std.sys.Clock.now() - shown >= 1_000_000_000 {
+                    // After a rest the same picture is announced again, with a new number and time, but not counted as copied.
+                    numbers_used += 1
+                    again += 1
+                    shown = std.sys.Clock.now()
+                    let slot = (copied - 1) % 3
+                    let about = std.bytes.Bytes.zeroed(16)
+                    put(mut about, 0, numbers_used, 8)
+                    put(mut about, 8, wall + times[k - 1] - times[0], 8)
+                    let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, about.view_of()) ?? 0
+                    let newest = std.bytes.Bytes.zeroed(8)
+                    put(mut newest, 0, numbers_used, 8)
+                    let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_NEWEST, newest.view_of()) ?? 0
+                    if page.wake() > 0 { wanted = std.sys.Clock.now() + 3_000_000_000 }
+                }
                 continue
             }
             numbers_used += 1
@@ -91,7 +107,7 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_SLOT + slot * motion_judge.live.SLOT_SIZE, about.view_of()) ?? 0
             let count = std.bytes.Bytes.zeroed(32)
             put(mut count, 0, k, 8)
-            put(mut count, 24, numbers_used, 8)
+            put(mut count, 24, numbers_used - again, 8)
             let _ = std.sys.Fs.write_at(fd, motion_judge.live.AT_DRAWN, count.view_of()) ?? 0
             let newest = std.bytes.Bytes.zeroed(16)
             put(mut newest, 0, numbers_used, 8)

@@ -312,11 +312,13 @@ priv fn Phone.account(mut p: Phone, ring: Ring) needs { std.sys.Clock, WaitSys }
     let counts = ring.counts()
     if counts == p.counts { return }
     let drawn = counts.0 - std.num.min(counts.0, p.counts.0)
-    let left_out = drawn - std.num.min(drawn, counts.1 - std.num.min(counts.1, p.counts.1))
+    // The ring's numbers say how many were published. (Its count of copies leaves out a picture announced again after a rest.)
+    let newest = ring.next().1
+    let left_out = drawn - std.num.min(drawn, newest - std.num.min(newest, p.newest))
     let now = std.sys.Clock.wall().ns
     if left_out > 0 { p.open.push(Open { n: left_out, after: p.newest, at: clock(), from: p.since, to: now }) }
     p.counts = counts
-    p.newest = ring.next().1
+    p.newest = newest
     p.since = now
 }
 

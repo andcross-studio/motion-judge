@@ -69,8 +69,8 @@ pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> Slept needs { Wait
 /// How long a simulator publishes everything after a picture has woken somebody: 3 s, less a little for doubt.
 pub const KNOWS: u64 = 2_900_000_000
 
-/// A time in which a simulator never forgot us: from the picture numbered `from`, which woke us, until `KNOWS` after `asked`, when the last
-/// one did. The clock is the machine's, the same in every process. `file` is the ring's number, because each has its own pictures.
+/// A time in which a simulator held nothing back from us: from the picture numbered `from`, which woke us, until `KNOWS` after `asked`, when
+/// the last one did. The clock is the machine's, the same in every process. `file` is the ring's number, because each has its own pictures.
 @derive(Copy, Eq)
 pub struct Stretch { file: u64, from: u64, asked: u64 }
 
@@ -130,12 +130,22 @@ priv fn stand_at(mut r: Ring, path: str, off: str, file: (u64, u64, u64)) -> boo
     let looked = clock()
     let s = Stretch { file: file.1, from: 0, asked: 0 }
     let told = s
+    let lost = false                    // was a picture published while it had forgotten us, and nobody slept?
+    let expected: u64 = 0               // the newest picture's number when we last looked
     loop {
         let at = r.peek()
+        if at.1 != expected && expected != 0 && clock() - s.asked >= KNOWS { lost = true }
+        expected = at.1
         match sleep_until_published([at], 200) {
             .Woken { .. } => {
                 let now = clock()
-                if s.from == 0 || now - s.asked >= KNOWS {
+                // After 3 s it has forgotten us, but that is harmless while the page rests: the first picture after a rest is always
+                // published, and wakes us. It holds pictures back only when one was published and nobody slept. (When we were woken but
+                // stood still ourselves, more than that one picture has come since.)
+                let newest = r.peek().1
+                expected = newest
+                if s.from == 0 || lost || now - s.asked >= KNOWS && newest != at.1 + 1 {
+                    lost = false
                     if told != s && !say("${s.file} ${s.from} ${s.asked}\n") { return false }
                     s.from = at.1 + 1
                 }
