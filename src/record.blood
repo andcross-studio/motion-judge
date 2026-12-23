@@ -18,8 +18,9 @@ const MOST: u64 = 256
 @derive(Copy)
 priv struct Spot { ms: i64, y: f64 }
 
-/// Where the finger is, about every 40 ms: from `y` through each leg, "Y[:MS[:HOLD]]".
-priv fn path(y: f64, legs: Vec<str>) -> Vec<Spot> fails { motion_judge.Trouble } {
+/// Where the finger is, about every 40 ms: from height `from` through each leg, "Y[:MS[:HOLD]]".
+priv fn path(from: f64, legs: Vec<str>) -> Vec<Spot> fails { motion_judge.Trouble } {
+    let y = from
     let out: Vec<Spot> = [Spot { ms: 0, y }]
     let t: f64 = 0.0
     for leg in legs {
