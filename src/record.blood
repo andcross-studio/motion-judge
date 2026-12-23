@@ -86,11 +86,11 @@ pub fn command(args: Vec<str>, mut out: str) -> u8 needs { std.sys.Clock, std.sy
         touch.push("$comma{\"ms\": ${spots[k].ms}, \"x\": $x, \"y\": ${spots[k].y}}")
     }
     gesture.push("]}")
-    ask(with, ["record", "start", "--scope", "device", plain[0]], mut out)?
+    ask(with, ["record", "start", "--scope", "device", plain[0].clone()], mut out)?
     let begun = std.sys.Clock.now()
     std.sys.Clock.sleep(std.time.millis(600))
     // a gesture that fails still ends the recording
-    let moved = try { ask(with, ["gesture", "path", gesture], mut out)? } catch { e => {
+    try { ask(with, ["gesture", "path", gesture.clone()], mut out)? } catch { e => {
         ask(with, ["record", "stop"], mut out) ?? ()
         fail e
     } }
