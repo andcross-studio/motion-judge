@@ -193,8 +193,15 @@ priv fn one_line(a: Mark, b: Mark) -> Mark {
     Mark { kind: if left.glyphs.len() >= 3 { .Line } else { .Mark }, box: a.box.join(b.box), colour: a.colour, on: a.on, small: a.small.max(b.small), glyphs: left.glyphs.clone(), words: left.words.clone() }
 }
 
+/// How wide the words are that both have, in order.
+priv fn shared(a: Vec<Word>, b: Vec<Word>) -> f64 {
+    let sum: f64 = 0.0
+    for p in common(a, b) { sum += a[p.0].box.w() }
+    sum
+}
+
 /// A line with a word gone from its middle, and the gap left open, reads as two. Where `whole` has it in one, puts the parts of
-/// `broken` together again; the part put into another is no mark any more. `pairs` are (whole's, broken's). Was there one?
+/// `broken` together again, if all their words are in it; the part put into another is no mark any more. `pairs` are (whole's, broken's). Was there one?
 pub fn mend(whole: Page, mut broken: Page, on: u32, pairs: Vec<(u64, u64)>) -> bool {
     let free: Vec<bool> = []
     for m in broken.marks { free.push(m.on == on && is_text(m)) }
@@ -208,7 +215,7 @@ pub fn mend(whole: Page, mut broken: Page, on: u32, pairs: Vec<(u64, u64)>) -> b
             let (here, rest) = (broken.marks[p.1].box, broken.marks[k].box)
             if here.y1.min(rest.y1) - here.y0.max(rest.y0) < 0.4 * here.h().min(rest.h()) { continue }
             let both = one_line(broken.marks[p.1], broken.marks[k])
-            if both.box.w() > 1.02 * one.box.w() + 3.0 || alike(one, both) <= alike(one, broken.marks[p.1]) { continue }
+            if both.box.w() > 1.02 * one.box.w() + 3.0 || shared(one.words, both.words) - shared(one.words, broken.marks[p.1].words) < 0.9 * width_of(broken.marks[k].words) { continue }
             broken.marks[p.1] = move both
             broken.marks[k].on = GONE
             free[k] = false
@@ -302,9 +309,7 @@ pub fn rewrapped(a: Page, b: Page, lines_a: Vec<u64>, lines_b: Vec<u64>) -> f64 
     for i in lines_a { for w in a.marks[i].words { left.push(w.clone()) } }
     for i in lines_b { for w in b.marks[i].words { right.push(w.clone()) } }
     if left.len() < 3 || right.len() < 3 { return 0.0 }
-    let shared: f64 = 0.0
-    for p in common(left, right) { shared += left[p.0].box.w() }
-    shared / width_of(left).max(width_of(right))
+    shared(left, right) / width_of(left).max(width_of(right))
 }
 
 priv fn only_word() -> Vec<(u64, u64)> {
