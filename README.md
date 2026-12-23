@@ -293,7 +293,6 @@ In two pictures:
 
 - **It doesn't read.** Two words of the same shape are the same word to it.
 - **It doesn't know which is right,** or whether a difference was meant.
-- **A word missing from the middle of a line,** with its gap left open, is two differences: the end of that line is missing, and a new one is extra.
 - **Letters up to a pixel off** in a line that is right as a whole are one difference for the line: programs often put letters on whole pixels.
 - **Very faint ink is missed:** less than about 12 levels a channel from what is behind it.
 - **Photographs and what shows through a blur** are not understood, only seen as marks. Leave them out with `--ignore`, or compare them

@@ -5,6 +5,8 @@
 namespace motion_judge.compare
 
 pub const NONE: u32 = 0xffff_ffff
+/// What a mark stands on once it has become part of another.
+pub const GONE: u32 = 0xffff_fffe
 
 /// Neighbouring pixels no further apart than this in any channel belong to one ground.
 priv const FLAT: i32 = 4

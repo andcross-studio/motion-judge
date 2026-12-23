@@ -295,11 +295,19 @@ priv fn block_name(p: Page, block: Vec<u64>) -> str {
 }
 
 /// Everything about the marks on one box (or the page itself), then about those on the boxes in it.
-priv fn compare_on(a: Page, b: Page, o: Options, on_a: u32, on_b: u32, base: Option<Shift>, base_dx: f64, mut w: Work) {
+priv fn compare_on(mut a: Page, mut b: Page, o: Options, on_a: u32, on_b: u32, base: Option<Shift>, base_dx: f64, mut w: Work) {
     let tol = o.tolerance
+    let pairs = pair_up(a, b, on_a, on_b)
+    let from_first: Vec<(u64, u64)> = []
+    let from_second: Vec<(u64, u64)> = []
+    for p in pairs {
+        from_first.push((p.a, p.b))
+        from_second.push((p.b, p.a))
+    }
+    let mended = mend(a, mut b, on_b, from_first)
+    if mend(b, mut a, on_a, from_second) || mended { pairs = pair_up(a, b, on_a, on_b) }
     let seq_a = reading_order(a.marks, on_a)
     let seq_b = reading_order(b.marks, on_b)
-    let pairs = pair_up(a, b, on_a, on_b)
     let used_a: Vec<bool> = []
     let used_b: Vec<bool> = []
     for _ in seq_a { used_a.push(false) }
@@ -461,8 +469,8 @@ priv fn compare_on(a: Page, b: Page, o: Options, on_a: u32, on_b: u32, base: Opt
         if w.found[k].muted { continue }
         pair_records(one, two, k, o, mut w)
         if one.kind is .Box && two.kind is .Box {
-            let inside = Shift { first_y: 0.0, second_y: 0.0, dy: two.box.y0 - one.box.y0 }
-            compare_on(a, b, o, p.a.to_u32(), p.b.to_u32(), .Some(inside), two.box.x0 - one.box.x0, mut w)
+            let (from, to) = (one.box, two.box)
+            compare_on(mut a, mut b, o, p.a.to_u32(), p.b.to_u32(), .Some(Shift { first_y: 0.0, second_y: 0.0, dy: to.y0 - from.y0 }), to.x0 - from.x0, mut w)
         }
     }
     for v in wraps {
@@ -801,7 +809,8 @@ priv fn severity(d: Draft, s: f64) -> str {
 
 pub fn compare(a: Page, b: Page, o: Options) -> Report {
     let w = Work { drafts: [], causes: [], found: [], shifts: [], unseen: [], scroll: 0.0 }
-    compare_on(a, b, o, NONE, NONE, .None, 0.0, mut w)
+    let (a, b) = (a.clone(), b.clone())             // a line in two parts may be put together
+    compare_on(mut a, mut b, o, NONE, NONE, .None, 0.0, mut w)
     shared_by_lines(a, o, mut w)
     shared_by_records(o, mut w)
     let turn: Vec<u64> = []
