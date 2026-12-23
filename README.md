@@ -51,6 +51,8 @@ From the video alone:
 | `pop` | a large part was replaced in one frame in the middle of a movement |
 | `freeze` | it stood still for 80 ms or more in the middle of a movement |
 
+A `jump` or `backtrack` in only a part of the screen also says how many other bands moved on normally.
+
 With `--touch`:
 
 | Finding | Means |
@@ -136,6 +138,22 @@ in `finger`, and notes in `notes`: `{"ms": 1300, "kind": "sprang-back", "left_at
 | 0 | clean |
 | 1 | findings |
 | 2 | a video or touch file could not be read, ffmpeg is missing, or the call was wrong |
+
+## Watching simulators live
+
+`--watch` judges the screens of running simulators while they are used, without recording. It is made for simulators that publish their
+screen in a shared memory ring (`SFBR`, version 3) and needs Linux 5.16 or newer.
+
+```sh
+BLOOD_THREADS=2 motion-judge --watch phone-1=/dev/shm/phone-1.ring phone-2=/dev/shm/phone-2.ring --out watched --off switched-off
+motion-judge --watch --table watched
+```
+
+- It writes numbers only: findings, how much was judged, and every gap. No picture is kept.
+- Such a simulator publishes every picture only while somebody waits for one, so watching costs it some work. While a file
+  `switched-off/phone-1` exists, that phone is left alone.
+- A gap is never judged across, and the summary always names it: pictures missed, pictures held back, and rings that were gone.
+- `freeze` is left out, because a simulator's timing is not a phone's.
 
 ## How it works
 
