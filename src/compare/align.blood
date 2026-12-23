@@ -184,6 +184,40 @@ pub fn pair_up(a: Page, b: Page, on_a: u32, on_b: u32) -> Vec<Pair> {
     out
 }
 
+/// Two parts of one line as one mark.
+priv fn one_line(a: Mark, b: Mark) -> Mark {
+    let (left, right) = if a.box.x0 <= b.box.x0 { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }
+    let n = left.glyphs.len()
+    for g in right.glyphs { left.glyphs.push(g) }
+    for w in right.words { left.words.push(Word { from: w.from + n, to: w.to + n, ..w.clone() }) }
+    Mark { kind: if left.glyphs.len() >= 3 { .Line } else { .Mark }, box: a.box.join(b.box), colour: a.colour, on: a.on, small: a.small.max(b.small), glyphs: left.glyphs.clone(), words: left.words.clone() }
+}
+
+/// A line with a word gone from its middle, and the gap left open, reads as two. Where `whole` has it in one, puts the parts of
+/// `broken` together again; the part put into another is no mark any more. `pairs` are (whole's, broken's). Was there one?
+pub fn mend(whole: Page, mut broken: Page, on: u32, pairs: Vec<(u64, u64)>) -> bool {
+    let free: Vec<bool> = []
+    for m in broken.marks { free.push(m.on == on && is_text(m)) }
+    for p in pairs { free[p.1] = false }
+    let any = false
+    for p in pairs {
+        let one = whole.marks[p.0].clone()
+        if !(one.kind is .Line) || !is_text(broken.marks[p.1]) { continue }
+        for k in 0..free.len() {
+            if !free[k] { continue }
+            let (here, rest) = (broken.marks[p.1].box, broken.marks[k].box)
+            if here.y1.min(rest.y1) - here.y0.max(rest.y0) < 0.4 * here.h().min(rest.h()) { continue }
+            let both = one_line(broken.marks[p.1], broken.marks[k])
+            if both.box.w() > 1.02 * one.box.w() + 3.0 || alike(one, both) <= alike(one, broken.marks[p.1]) { continue }
+            broken.marks[p.1] = move both
+            broken.marks[k].on = GONE
+            free[k] = false
+            any = true
+        }
+    }
+    any
+}
+
 /// How many of the sorted `v` lie within `by` of `x`.
 priv fn within(v: Vec<f64>, x: f64, by: f64) -> u64 {
     let n: u64 = 0
