@@ -100,7 +100,7 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
             if page.wake() > 0 { wanted = std.sys.Clock.now() + 3_000_000_000 }
         }
         std.sys.IoChild.abort(move child)
-        std.sys.Stdio.eprintln("drew $k pictures, published $copied, $repeats repeated, $late of them more than 8 ms late")
+        std.sys.Stdio.eprintln("drew $k pictures, published $copied, $repeats repeated, $late of them more than 8 ms late; the first at $wall")
     }
     std.sys.Fs.close(move fd)?
     done?

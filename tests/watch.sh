@@ -7,22 +7,26 @@ export BLOOD_THREADS=1      # the waiting threads must not depend on it
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out-* out4 off r w l n s q p a b said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out-* out4 out5 out6 off r w l n s q p a b b1 said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
-"$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2>/dev/null; wait $!
+"$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2> played.first; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
 "$J" --play clips/backtrack.mp4 "$T/s" 2> played.on & "$J" --play clips/jump.mp4 "$T/w" 2> played.works; wait $!
-touch off/switched; sleep 2.5; "$J" --play clips/smooth.mp4 "$T/l" 40 2>/dev/null
-"$J" --play clips/pop.mp4 "$T/r" 2>/dev/null
+touch off/switched; sleep 2.5; "$J" --play clips/smooth.mp4 "$T/l" 40 2> played.loses
+"$J" --play clips/pop.mp4 "$T/r" 2> played.again
 wait $watcher; rc=$?
 has() { awk -F'\t' -v n="$1" -v k="$2" '$2 == n && $3 == k { f = 1 } END { exit !f }' out/findings.tsv; }
 gap() { awk -F'\t' -v n="$1" -v k="$2" '$3 == n && $4 == k { c++; s += $5 } END { print c + 0, s + 0 }' out/gaps.tsv; }
 published() { sed -n 's/.*published \([0-9]*\),.*/\1/p' "$1"; }
 shown() { awk '{ print $5 + $6 }' "$1"; }      # published, and the same as the one before
 check "it watches to the end" "[ $rc = 0 ]"
-check "a finding before the ring disappears" "has restarts flash"
-check "another phone is judged while it is gone" "has works jump"
-check "the ring that came back is judged again" "has restarts pop"
+# What it must find is what the file gives without the pictures it says it missed: a picture lost and not reported fails here too.
+seen() { "$J" --seen "clips/$2.mp4" "${4:-out}" "$1" "$(sed 's/.*first at //' "$3")"; }      # NAME CLIP PLAYED [OUT]
+check "before the ring disappears it finds what the file gives" "seen restarts flash played.first"
+check "another phone is judged like its file while it is gone" "seen works jump played.works"
+check "the ring that came back is judged like its file" "seen restarts pop played.again"
+check "the one that loses pictures too" "seen loses smooth played.loses"
+if [ "$(uname)" = Linux ]; then check "nothing is missed, and every fault is found" "has restarts flash && has works jump && has restarts pop && ! grep missed out/gaps.tsv | grep -qv loses"; fi
 check "gone twice (before the first ring and after the restart), back twice" "[ \"\$(gap restarts gone)\" = '2 0' ] && [ \"\$(gap restarts back)\" = '2 0' ]"
 check "the ring that never came is gone, and not back" "[ \"\$(gap never gone)\" = '1 0' ] && [ \"\$(gap never back)\" = '0 0' ]"
 check "six lost pictures are one gap" "awk -F'\t' '\$3 == \"loses\" && \$4 == \"missed\" && \$5 == 6 { c++ } END { exit c != 1 }' out/gaps.tsv"
@@ -32,14 +36,20 @@ check "with its span, from the last picture seen to the next" "awk -F'\t' '\$3 =
 check "the watched phone holds nothing back ($(shown played.works) of 90)" "[ $(shown played.works) -ge 88 ]"
 check "the phone switched off is not judged" "! has switched flash"
 if [ "$(uname)" = Linux ]; then check "and not asked for pictures ($(published played.off) of 90)" "[ $(published played.off) -le 4 ]"; fi
-check "switched on, it is judged" "has switched backtrack && [ $(shown played.on) -ge 88 ]"
+check "switched on, it is judged like its file" "seen switched backtrack played.on && [ $(shown played.on) -ge 88 ]"
 check "off twice, back twice (switched on, and with the second clip's new ring)" "[ \"\$(gap switched off)\" = '2 0' ] && [ \"\$(gap switched back)\" = '2 0' ]"
-check "nothing else is found" "[ $(wc -l < out/findings.tsv) = 4 ]"
+check "nothing else is found" "[ $(sort -u -t'	' -k2,3 out/findings.tsv | wc -l) = $(wc -l < out/findings.tsv) ] && ! awk -F'\t' '{ print \$2, \$3 }' out/findings.tsv | grep -qvE '^(restarts (flash|pop)|works jump|switched backtrack)$'"
 check "the summary says it was missed" "grep -Eq '^loses: .* [0-9]+ MISSED in [0-9]+ gap.*not seen: [0-9.]+%' said"
 check "the summary says it was gone" "grep -q '^restarts: .*not watched 2 time' said"
 check "the summary says who never came" "grep -q '^never: 0 pictures judged, none missed; its ring is GONE since' said"
 check "the summary says who is off" "grep -q '^switched: .*switched OFF 2 time.*it is OFF since' said"
 check "no picture is written" "[ -z \"\$(find out -type f ! -name '*.tsv')\" ]"
+# A fault that falls into a gap can't be found. Then the gap must be in the log, and the check above must notice when it isn't.
+"$J" --watch blind="$T/b1" --out out5 --seconds 6 --min-free 0 > said5 & watcher=$!
+"$J" --play clips/flash.mp4 "$T/b1" 44 2> played.blind; wait $watcher
+check "a fault in a gap is not found, and the gap explains it" "! grep -q flash out5/findings.tsv 2>/dev/null; seen blind flash played.blind out5"
+mkdir -p out6; cp out5/findings.tsv out6/ 2>/dev/null; : > out6/gaps.tsv
+check "without the gap in the log that would be noticed" "! seen blind flash played.blind out6"
 # Repeated pictures are counted as such; pictures held back while the watcher sleeps are a gap.
 ffmpeg -v error -y -i clips/smooth.mp4 -vf "trim=start_frame=10:end_frame=60,setpts=PTS-STARTPTS,tpad=start=30:start_mode=clone" -c:v ffv1 still.mkv
 "$J" --watch repeats="$T/q" --out out2 --seconds 7 --min-free 0 > said2 & watcher=$!
@@ -72,5 +82,5 @@ done
 wait $watcher
 check "two phones that start together hold nothing back, four times (at least $least of 90)" "[ $least -ge 88 ] && ! grep -q 'HELD BACK' said4"
 check "nothing is held back while it watches" "! grep -q 'HELD BACK' said && ! grep -q 'HELD BACK' said2"
-cat said said2 said-* said4 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
+cat said said2 said-* said4 said5 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
 exit $bad

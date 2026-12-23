@@ -42,8 +42,14 @@ pub fn repeats(last: [u8], picture: [u8], h: u64) -> bool {
 /// Adds a picture shown at `ms`, unless it repeats the one before.
 pub fn Film.add(mut f: Film, picture: [u8], ms: f64) {
     f.end = ms
-    let to = f.h * STRIDE
     if f.g.len() > 0 && repeats(f.g[f.g.len() - 1].view_of(), picture, f.h) { return }
+    f.keep(picture, ms)
+}
+
+/// Adds a picture shown at `ms`, whatever it shows.
+pub fn Film.keep(mut f: Film, picture: [u8], ms: f64) {
+    f.end = ms
+    let to = f.h * STRIDE
     let own: Vec<u8> = Vec.filled(to, 0)
     let _ = std.slice.copy_bytes(mut own.view_of_mut(), picture[0..to])
     f.g.push(move own)
@@ -104,7 +110,10 @@ priv fn shown_at(log: str) -> Vec<f64> {
 
 /// Reads a recording through ffmpeg, which decodes it, shrinks it (averaging areas) and makes it grey. Recordings space their
 /// frames unevenly, so ffmpeg must neither add nor drop one, and logs when each is shown.
-pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { ReadError } {
+pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { ReadError } { read_with(path, threads, false)? }
+
+/// The same; with `all`, pictures that repeat the one before are kept too.
+pub fn read_with(path: str, threads: u64, all: bool) -> Film needs { std.sys.Process } fails { ReadError } {
     let filters = "settb=AVTB,metadata=mode=add:key=t:value=1,metadata=mode=print,scale=w=375:h=round(375*ih/iw):flags=area+accurate_rnd:out_range=pc,format=gray"
     let cmd = std.sys.command("ffmpeg")
     cmd.args = [
@@ -138,7 +147,7 @@ pub fn read(path: str, threads: u64) -> Film needs { std.sys.Process } fails { R
                 wide = Vec.filled(h * STRIDE, 0)
             }
             widen_rows(rest[skip..skip + w * h], h, mut wide.view_of_mut())
-            film.add(wide.view_of(), seen.to_f64())
+            if all { film.keep(wide.view_of(), seen.to_f64()) } else { film.add(wide.view_of(), seen.to_f64()) }
             seen += 1
             used += skip + w * h
         }

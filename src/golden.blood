@@ -6,7 +6,7 @@ namespace motion_judge.golden
 const FRAME: i64 = 17
 
 @derive(Eq)
-struct Finding { kind: str, ms: i64, y: i64, bottom: i64 }
+pub struct Finding { kind: str, ms: i64, y: i64, bottom: i64 }
 
 priv fn findings(report: [u8]) -> Vec<Finding> fails { std.json.Bad } {
     let out: Vec<Finding> = []
@@ -23,7 +23,7 @@ priv fn findings(report: [u8]) -> Vec<Finding> fails { std.json.Bad } {
 priv fn apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
 
 /// Is there one finding in `got` for each in `want`, and no other?
-fn same(want: Vec<Finding>, got: Vec<Finding>) -> bool {
+pub fn same(want: Vec<Finding>, got: Vec<Finding>) -> bool {
     if want.len() != got.len() { return false }
     let used: Vec<bool> = Vec.filled(got.len(), false)
     for w in want {
