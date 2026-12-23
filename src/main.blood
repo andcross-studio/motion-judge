@@ -153,13 +153,13 @@ pub fn main() -> u8 {
             } else if args.len() == 2 && args[0] == "--examples" {
                 try {
                     std.sys.Fs.make_dir_all(args[1])?
-                    for c in clips() {
-                        c.save(args[1])?
-                        out.push("wrote ${args[1]}/${c.name}.mp4\n")
-                    }
                     for name in ["first", "second"] {
                         std.sys.Fs.write("${args[1]}/$name.png", motion_judge.compare.example(name == "second").png())?
                         out.push("wrote ${args[1]}/$name.png\n")
+                    }
+                    for c in clips() {
+                        c.save(args[1])?
+                        out.push("wrote ${args[1]}/${c.name}.mp4\n")
                     }
                 } catch { e => fail trouble(e) }
                 0

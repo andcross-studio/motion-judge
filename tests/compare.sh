@@ -4,7 +4,7 @@
 set -u
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; cd "$T" || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-"$J" --examples . > /dev/null || exit 2
+"$J" --examples . > /dev/null 2>&1; [ -f second.png ] || exit 2      # (the clips need ffmpeg, the pages don't)
 "$J" compare first.png second.png --json d.json --picture d.png > said; rc=$?
 cat said
 check "the planted faults are differences" "[ $rc = 1 ]"
