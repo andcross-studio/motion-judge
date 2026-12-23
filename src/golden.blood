@@ -1,5 +1,5 @@
 /// Judges the drawn clips as files, ffmpeg included, and compares each report with the one stored for it in `expected/`:
-/// the same kinds of finding, in the same bands, within one frame. `motion-judge-golden EXPECTED WORK`
+/// the same kinds of finding, in the same bands, within one frame.
 namespace motion_judge.golden
 
 /// One frame of a 60 Hz recording, ms, rounded up.
@@ -40,45 +40,27 @@ fn same(want: Vec<Finding>, got: Vec<Finding>) -> bool {
     true
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let args = std.os.args()
-        if args.len() != 2 {
-            std.sys.Stdio.eprintln("motion-judge-golden EXPECTED WORK")
-            return 2
+/// Draws every clip into `work`, judges it, and compares the reports. How many don't match; a line for each goes onto `out`.
+pub fn check(expected: str, work: str, mut out: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { motion_judge.Trouble } {
+    let bad: u64 = 0
+    try {
+        for c in motion_judge.clips() {
+            c.save(work)?
+            let video = "$work/${c.name}.mp4"
+            let call: Vec<str> = [video.clone()]
+            if c.finger.len() > 0 { call.append_move(["--touch", "$work/${c.name}.touch.json"]) }
+            let said = ""
+            let _ = motion_judge.run(call, mut said)?
+            let ok = same(findings(std.sys.Fs.read("$expected/${c.name}.json")?.view_of())?, findings(std.sys.Fs.read("$video.motion.json")?.view_of())?)
+            if !ok { bad += 1 }
+            out.push("${if ok { "ok  " } else { "BAD " }} stored findings: $said")
         }
-        let bad: u64 = 0
-        let out = ""
-        try {
-            std.sys.Fs.make_dir_all(args[1])?
-            for c in motion_judge.clips() {
-                c.save(args[1])?
-                let video = "${args[1]}/${c.name}.mp4"
-                let call: Vec<str> = [video.clone()]
-                if c.finger.len() > 0 { call.append_move(["--touch", "${args[1]}/${c.name}.touch.json"]) }
-                let said = ""
-                let _ = motion_judge.run(call, mut said)?
-                let ok = same(findings(std.sys.Fs.read("${args[0]}/${c.name}.json")?.view_of())?, findings(std.sys.Fs.read("$video.motion.json")?.view_of())?)
-                if !ok { bad += 1 }
-                out.push("${if ok { "ok  " } else { "BAD " }} $said")
-            }
-        } catch {
-            motion_judge.Trouble { why } => {
-                out.push("$why\n")
-                bad += 1
-            }
-            std.sys.IoError { kind, path } => {
-                out.push("$path: ${kind.message()}\n")
-                bad += 1
-            }
-            std.json.Bad { .. } => {
-                out.push("a stored or written report is not JSON\n")
-                bad += 1
-            }
-        }
-        std.sys.Stdio.write_out(out) catch { _ => () }
-        if bad == 0 { 0 } else { 1 }
+    } catch {
+        std.sys.IoError { kind, path } => fail motion_judge.Trouble { why: "$path: ${kind.message()}" },
+        std.json.Bad { .. } => fail motion_judge.Trouble { why: "a stored or written report is not JSON" },
+        _ => ?,
     }
+    bad
 }
 
 test "findings match within a frame and a band, one for one" {

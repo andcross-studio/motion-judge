@@ -27,7 +27,7 @@ const HELP: str = """
     the call was wrong. Findings are advice: some are false alarms (README).
 
     motion-judge --examples DIR  draws short clips, most with a planted fault, to try it on
-    motion-judge --selftest      plants known faults and checks each is found
+    motion-judge --selftest      plants known faults and checks each is found; with a folder of stored findings, compares with those
     motion-judge --version
     """
 
@@ -131,7 +131,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let out = ""
         let code = try {
-            if args.len() == 1 && args[0] == "--selftest" { selftest(mut out)? }
+            if args.len() == 1 && args[0] == "--selftest" { selftest(.None, mut out)? }
+            else if args.len() == 2 && args[0] == "--selftest" { selftest(.Some(args[1].clone()), mut out)? }
             else if args.len() == 1 && args[0] == "--version" {
                 out.push("motion-judge $VERSION\n")
                 0

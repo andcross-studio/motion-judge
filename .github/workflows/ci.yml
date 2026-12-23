@@ -32,17 +32,17 @@ jobs:
           curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
           grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
           tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
-      - run: blood check && blood lint && blood test
+      - run: blood check
       - run: ./build.sh
-      - name: Planted faults
-        run: out/motion-judge --selftest
-      - name: Stored findings
-        run: |
-          blood build motion_judge.golden.main -o out/motion-judge-golden
-          out/motion-judge-golden expected "$RUNNER_TEMP/clips"
       - name: Pack
         run: tar czf motion-judge-${{ matrix.host }}.tar.gz LICENSE README.md -C out motion-judge
       - uses: actions/upload-artifact@v7
         with:
           name: motion-judge-${{ matrix.host }}
           path: motion-judge-${{ matrix.host }}.tar.gz
+      - run: blood test
+      - name: Planted faults
+        run: out/motion-judge --selftest
+      - name: Stored findings
+        run: out/motion-judge --selftest expected
+      - run: blood lint

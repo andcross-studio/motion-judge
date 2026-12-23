@@ -36,8 +36,8 @@ priv fn Clip.right(c: Clip, v: Verdict, finger: Option<Vec<FingerEvent>>) -> boo
     if c.want == "" { v.events.len() == 0 } else { hit }
 }
 
-/// 0 when every check holds.
-pub fn selftest(mut out: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
+/// 0 when every check holds. With a folder of stored findings, the drawn clips are compared with those too.
+pub fn selftest(expected: Option<str>, mut out: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Trouble } {
     let bad: u64 = 0
     let all = clips()
     for c in all {
@@ -77,6 +77,10 @@ pub fn selftest(mut out: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Pro
             if !ok { bad += 1 }
             out.push("${if ok { "ok  " } else { "BAD " }} exit $got: ${call.0}\n")
         }
-    } catch { e => fail trouble(e) }
+        if expected is .Some(e) { bad += motion_judge.golden.check(e, d, mut out)? }
+    } catch {
+        std.sys.IoError { kind, path } => fail Trouble { why: "$path: ${kind.message()}" },
+        _ => ?,
+    }
     if bad == 0 { 0 } else { 1 }
 }
