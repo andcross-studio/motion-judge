@@ -621,10 +621,13 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.
             }
             std.sys.Fs.make_dir_all(dir)?
             let before_us = std.sys.Fs.read_text("$dir/watched.tsv") ?? ""
+            let first = ""                                       // a line right away: a watcher that dies in its first minute was there too
             for p in phones {
+                first.push("${stamp(std.sys.Clock.wall().ns)}\t${p.name}\t0\t0\t0\t0\n")
                 let last = last_line_of(before_us, p.name)
                 if last > 0 { note_gap(dir, last, stamp(std.sys.Clock.wall().ns), p.name, "down", 0)? }
             }
+            add("$dir/watched.tsv", first)?
             let helpers: Vec<std.sys.IoChild> = []
             defer end_all(move helpers)
             if std.os.linux() {

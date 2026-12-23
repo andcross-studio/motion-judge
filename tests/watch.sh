@@ -98,15 +98,15 @@ check "two phones that start together hold nothing back, four times (at least $l
 # A watcher that starts while the page moves already, is killed, and starts again.
 if [ "$(uname)" = Linux ]; then
   "$J" --play long.mp4 "$T/z" 2>/dev/null & player=$!
-  sleep 2; "$J" --watch again="$T/z" --out out8 --seconds 60 --min-free 0 > /dev/null & watcher=$!
+  for i in $(seq 100); do [ "$(stat -c %s "$T/z" 2>/dev/null || echo 0)" -gt 5000 ] && break; sleep 0.1; done      # it plays now
+  sleep 1.5; "$J" --watch again="$T/z" --out out8 --seconds 60 --min-free 0 > /dev/null & watcher=$!
   sleep 3; kill -9 $watcher; wait $watcher 2>/dev/null
-  printf '%s\tagain\t1\t0\t1\t0\n' "$(date -u +%FT%TZ)" >> out8/watched.tsv      # (it writes one a minute)
   sleep 2; "$J" --watch again="$T/z" --out out8 --seconds 4 --min-free 0 > said8; wait $player
   check "the first moments are starting, not a gap" "grep -q '^again: .*none missed; [0-9]* held back while starting' said8 && ! grep -q 'HELD BACK' said8"
-  check "the time it was down is told" "grep -Eq '^again: .*the watcher was DOWN 1 time.s., [1-3][.]' said8"
+  check "the time it was down is told (from its last line on: nobody vouches for what came after)" "grep -Eq '^again: .*the watcher was DOWN 1 time.s., [4-9][.]' said8"
 fi
 "$J" --watch short="$T/z" --out out9 --seconds 2 --min-free 99999999 2>/dev/null; low=$?
 if [ "$(uname)" = Linux ]; then check "short of memory it doesn't start at all" "[ $low = 75 ] && [ ! -e out9 ]"; fi
 check "nothing is held back while it watches" "! grep -q 'HELD BACK' said && ! grep -q 'HELD BACK' said2"
-cat said said2 said-* said4 said5 said7 said8 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
+cat said said2 said-* said4 said5 said7 said8 played.* 2>/dev/null; [ $bad = 0 ] || cat out*/*.tsv
 exit $bad
