@@ -4,10 +4,10 @@
 # tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 2 min
 set -u
 export BLOOD_THREADS=1      # the waiting threads must not depend on it
-cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
+HERE=$(cd "$(dirname "$0")" && pwd); cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out-* out4 out5 out6 out7 out8 out9 off r w l n s q p a b b1 b2 c1 c2 c3 z said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out-* out4 out5 out6 out7 out9 off r w l n s q p a b b1 b2 c1 c2 c3 said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2> played.first; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
@@ -96,17 +96,9 @@ done
 wait $watcher
 check "two phones that start together hold nothing back, four times (at least $least of 90)" "[ $least -ge 88 ] && ! grep -q 'HELD BACK' said4"
 # A watcher that starts while the page moves already, is killed, and starts again.
-if [ "$(uname)" = Linux ]; then
-  "$J" --play long.mp4 "$T/z" 2>/dev/null & player=$!
-  for i in $(seq 100); do [ "$(stat -c %s "$T/z" 2>/dev/null || echo 0)" -gt 5000 ] && break; sleep 0.1; done      # it plays now
-  sleep 1.5; "$J" --watch again="$T/z" --out out8 --seconds 60 --min-free 0 > /dev/null & watcher=$!
-  sleep 3; kill -9 $watcher; wait $watcher 2>/dev/null
-  sleep 2; "$J" --watch again="$T/z" --out out8 --seconds 4 --min-free 0 > said8; wait $player
-  check "the first moments are starting, not a gap" "grep -q '^again: .*none missed; [0-9]* held back while starting' said8 && ! grep -q 'HELD BACK' said8"
-  check "the time it was down is told (from its last line on: nobody vouches for what came after)" "grep -Eq '^again: .*the watcher was DOWN 1 time.s., [4-9][.]' said8"
-fi
+if [ "$(uname)" = Linux ]; then "$HERE/start.sh" "$PWD" "$J" || bad=1; fi
 "$J" --watch short="$T/z" --out out9 --seconds 2 --min-free 99999999 2>/dev/null; low=$?
 if [ "$(uname)" = Linux ]; then check "short of memory it doesn't start at all" "[ $low = 75 ] && [ ! -e out9 ]"; fi
 check "nothing is held back while it watches" "! grep -q 'HELD BACK' said && ! grep -q 'HELD BACK' said2"
-cat said said2 said-* said4 said5 said7 said8 played.* 2>/dev/null; [ $bad = 0 ] || cat out*/*.tsv
+cat said said2 said-* said4 said5 said7 played.* 2>/dev/null; [ $bad = 0 ] || cat out*/*.tsv
 exit $bad
