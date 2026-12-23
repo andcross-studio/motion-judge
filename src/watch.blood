@@ -193,7 +193,7 @@ priv fn close_all(move rings: Vec<Ring>) needs { std.sys.Fs, WaitSys } {
 
 /// Watches until the time is over. It sleeps until a ring has a new picture, a second at most, and then looks for rings that weren't there
 /// and for phones switched on or off. Where the system can't sleep like that (macOS, in the tests) it looks every 4 ms.
-priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min_free: u64, off: str) -> u8 needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
+priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min_free: u64, off: str, posts: Vec<Post>) -> u8 needs { std.sys.Clock, std.sys.Fs, WaitSys } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let begun = std.sys.Clock.now()
     let checked = begun
@@ -236,6 +236,7 @@ priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min
                 if again { break }
             }
             for n in 0..whose.len() {
+                phones[whose[n]].asked = std.num.max(phones[whose[n]].asked, posts[whose[n]].known())
                 if !phones[whose[n]].same() {
                     again = true
                     continue
@@ -261,8 +262,7 @@ priv fn watch(mut phones: Vec<Phone>, dir: str, commands: str, seconds: u64, min
             for n in 0..whose.len() { next.push(ring[n].next()) }
             let left = if seconds == 0 { 1000 } else { std.num.min((begun + seconds * 1_000_000_000 - now) / 1_000_000 + 1, 1000) }
             match sleep_until_published(next, left) {
-                .Woken { n } => phones[whose[n]].asked = std.sys.Clock.now(),
-                .Over => {}
+                .Woken { .. } | .Over => {}
                 .Cannot => {
                     for n in whose { phones[n].asked = now }              // (only the tests' simulator runs there, and it publishes all)
                     std.sys.Clock.sleep(std.time.millis(if whose.len() > 0 { 4 } else { 250 }))
@@ -450,7 +450,7 @@ priv fn whole_table(dir: str) -> str needs { std.sys.Fs } {
 }
 
 /// `motion-judge --watch …`: the exit status.
-pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, WaitSys } {
+pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.Unsafe, WaitSys } {
     {
         try {
             if args.len() == 2 && args[0] == "--table" {
@@ -505,7 +505,21 @@ pub fn command(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.
                 std.sys.Stdio.eprintln(HELP)
                 return 2
             }
-            let code = watch(mut phones, dir, commands, seconds, min_free, off)?
+            if std.tasks.Tasks.width() < 2 {
+                std.sys.Stdio.eprintln("motion-judge: --watch needs two threads; set BLOOD_THREADS=2")
+                return 2
+            }
+            let posts: Vec<Post> = []
+            for p in phones { posts.push(Post { name: p.name.clone(), path: p.path.clone(), asked: std.sync.Atomic.new(0u64) }) }
+            let stop = std.sync.Atomic.new(false)
+            let ended = scope {
+                let other = fork { stand_by(posts, off, stop) }
+                let e = try watch(mut phones, dir, commands, seconds, min_free, off, posts)
+                stop.store(true, .Release)
+                std.tasks.Task.join_ok(move other)
+                e
+            }
+            let code = ended?
             std.sys.Stdio.write_out(whole_table(dir))?
             code
         } catch {

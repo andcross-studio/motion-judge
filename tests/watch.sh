@@ -1,12 +1,12 @@
 #!/bin/bash
 # Watches five rings while recordings are played into them, as a simulator would: one phone restarts, one works meanwhile, one loses
 # pictures, one never comes, one is switched off at first and again at the end.
-# tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 70 s
+# tests/watch.sh [WORK]   needs out/motion-judge and ffmpeg; about 100 s
 set -u
 cd "$(dirname "$0")/.."; J=$PWD/out/motion-judge; T=${1:-$(mktemp -d)}; mkdir -p "$T"; cd "$T" || exit 2
 "$J" --examples clips > /dev/null || exit 2
 bad=0; check() { if eval "$2"; then echo "ok   $1"; else echo "BAD  $1"; bad=1; fi; }
-rm -rf out out2 out3 off r w l n s q p said* played.*; mkdir off; touch off/switched
+rm -rf out out2 out3 out4 off r w l n s q p a b said* played.*; mkdir off; touch off/switched
 "$J" --watch restarts="$T/r" works="$T/w" loses="$T/l" never="$T/n" switched="$T/s" --off off --out out --seconds 34 --min-free 0 > said & watcher=$!
 "$J" --play clips/flash.mp4 "$T/s" 2> played.off & "$J" --play clips/flash.mp4 "$T/r" 2>/dev/null; wait $!
 sleep 1; rm "$T/r"; rm off/switched; sleep 2.5
@@ -50,8 +50,17 @@ if [ "$(uname)" = Linux ]; then
   sleep 5; kill -STOP $watcher; sleep 5; kill -CONT $watcher; wait $player; wait $watcher
   check "a watcher that stood still says what it missed, and what was held back" "grep -Eq '^paused: .* [0-9]+ MISSED .*; [0-9]+ HELD BACK .*not seen: [0-9]+' said3"
   held=$(sed -n 's/.* \([0-9]*\) HELD BACK.*/\1/p' said3); drew=$(sed -n 's/drew \([0-9]*\) .*/\1/p' played.paused)
-  check "nothing is left out of the count" "awk '{ n = \$2 }  /MISSED/ { for (i = 1; i <= NF; i++) { if (\$(i+1) ~ /^MISSED/) m = \$i; if (\$(i+1) == \"HELD\") h = \$i; if (\$(i+1) == \"more\") s = \$i } } NR == 1 { print n + m + h + s }' said3 | { read -r all; [ \$((all - $drew)) -ge -2 ] && [ \$((all - $drew)) -le 2 ]; }"
+  check "nothing is left out of the count (but the still end, which the simulator had not reported yet)" "awk '{ n = \$2 }  /MISSED/ { for (i = 1; i <= NF; i++) { if (\$(i+1) ~ /^MISSED/) m = \$i; if (\$(i+1) == \"HELD\") h = \$i; if (\$(i+1) == \"more\") s = \$i } } NR == 1 { print n + m + h + s }' said3 | { read -r all; [ \$((all - $drew)) -ge -8 ] && [ \$all -le $drew ]; }"
 fi
+# Phones that start to move at the same moment, after a rest: while one's picture is read, the other's must still wake somebody.
+"$J" --watch one="$T/a" two="$T/b" --out out4 --seconds 24 --min-free 0 > said4 & watcher=$!
+least=90
+for i in 1 2 3 4; do
+  "$J" --play clips/smooth.mp4 "$T/a" 2> played.a$i & "$J" --play clips/flash.mp4 "$T/b" 2> played.b$i; wait $!; sleep 1.2
+  for f in played.a$i played.b$i; do [ $(shown $f) -lt $least ] && least=$(shown $f); done
+done
+wait $watcher
+check "two phones that start together hold nothing back, four times (at least $least of 90)" "[ $least -ge 88 ] && ! grep -q 'HELD BACK' said4"
 check "nothing is held back while it watches" "! grep -q 'HELD BACK' said && ! grep -q 'HELD BACK' said2"
-cat said said2 said3 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
+cat said said2 said3 said4 played.* 2>/dev/null; [ $bad = 0 ] || cat out/*.tsv
 exit $bad
