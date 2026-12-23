@@ -36,13 +36,24 @@ pub fn PageMap.close(move p: PageMap) needs { WaitSys } {
     if addr != 0 { let _ = WaitSys.unmap_page(addr, PAGE) }
 }
 
+/// How a sleep ended.
+@derive(Copy, Eq)
+pub enum Slept {
+    /// Ring `n` woke us, so its simulator knows for 3 s that somebody is looking.
+    Woken { n: u64 }
+    /// There was a newer picture already, or the time was over.
+    Over
+    /// The system can't wait like this.
+    Cannot
+}
+
 /// Sleeps until one of the rings has a newer picture than was seen in it, or for `ms`. Each of `at` is a page's address and the number
-/// of the newest picture seen there. False where the system can't wait like this.
-pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> bool needs { WaitSys } {
-    if !std.os.linux() || at.len() == 0 || at.len() > MOST { return false }
+/// of the newest picture seen there.
+pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> Slept needs { WaitSys } {
+    if !std.os.linux() || at.len() == 0 || at.len() > MOST { return .Cannot }
     let all = Waiters { w: [0u64; 24] }
     for k in 0..at.len() {
-        if at[k].0 == 0 { return false }
+        if at[k].0 == 0 { return .Cannot }
         all.w[k * 3] = at[k].1 & 0xffff_ffff
         all.w[k * 3 + 1] = at[k].0 + AT_NEWEST
         all.w[k * 3 + 2] = SHARED_U32
@@ -51,8 +62,8 @@ pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> bool needs { WaitS
     let _ = WaitSys.clock_now(MONOTONIC, mut ts)
     let nsec = ts.nsec + ms.to_i64() * 1_000_000
     ts = std.os.Timespec { sec: ts.sec + nsec / 1_000_000_000, nsec: nsec % 1_000_000_000 }
-    let _ = WaitSys.wait_any(FUTEX_WAITV, mut all, at.len().to_u32(), 0, mut ts, MONOTONIC)
-    true
+    let woke = WaitSys.wait_any(FUTEX_WAITV, mut all, at.len().to_u32(), 0, mut ts, MONOTONIC)
+    if woke >= 0 { .Woken { n: woke.to_u64() } } else { .Over }
 }
 
 /// For the tests: wakes whoever waits for the ring, as the simulator does. How many there were; one where the system can't tell.

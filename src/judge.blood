@@ -16,6 +16,8 @@ pub struct Event {
     text: str
     bands: u64
     bottom: u64
+    rest: u64                      // for a jump or backtrack: how many other bands moved on as before at that moment, and how fast
+    rest_speed: f64
 }
 
 pub struct Verdict {
@@ -139,7 +141,7 @@ priv fn Judge.forget(mut j: Judge) {
 }
 
 priv fn Judge.found(mut j: Judge, t: u64, kind: str, size: f64, y: u64, text: str) {
-    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND })
+    j.open.push(Event { frame: t, ms: whole(j.at[t - j.base]), kind: kind.clone(), size, y, text: text.clone(), bands: 1, bottom: y + BAND, rest: 0, rest_speed: 0.0 })
 }
 
 /// Every rule at the next step.
@@ -170,6 +172,33 @@ priv fn Judge.flash(mut j: Judge, t: u64, i: u64) {
     j.flash_from[i] = t + k + 1
 }
 
+/// The bands that move at step `t` as they do around it: how many, and their speed. When a part jumps and the rest of the page moves on,
+/// it wasn't the page that stuttered.
+priv fn Judge.others(j: Judge, t: u64) -> (u64, f64) {
+    let steady: Vec<f64> = []
+    for i in 0..j.ys.len() {
+        let v = j.sh[t - j.base][i]
+        if v.is_nan() || v.abs() < MOVE { continue }
+        let near: Vec<f64> = []
+        for q in t - 3..t + 4 {
+            if q != t && !j.sh[q - j.base][i].is_nan() { near.push(j.sh[q - j.base][i]) }
+        }
+        if near.len() < 5 { continue }
+        let usual = median(move near)
+        if (v - usual).abs() <= std.num.max(3.0, 0.35 * usual.abs()) { steady.push(v) }
+    }
+    let n = steady.len()
+    (n, median(move steady))
+}
+
+/// Notes with the last finding what the other bands did at that moment.
+priv fn Judge.tell_others(mut j: Judge, t: u64) {
+    let (rest, speed) = j.others(t)
+    let last = j.open.len() - 1
+    j.open[last].rest = rest
+    j.open[last].rest_speed = speed
+}
+
 /// A band moves far more in one frame than around it, or against its own direction.
 priv fn Judge.lurch(mut j: Judge, t: u64, i: u64) {
     let b = j.base
@@ -185,6 +214,7 @@ priv fn Judge.lurch(mut j: Judge, t: u64, i: u64) {
     let usual = median(near.clone())
     if v.abs() > 12.0 && (v - usual).abs() > 10.0 && v.abs() > 3.0 * std.num.max(most, 1.0) {
         j.found(t, "jump", v.abs(), j.ys[i], "${signed(v)} pt a frame; ${signed(usual)} around it")
+        j.tell_others(t)
     } else if v.abs() >= 2.0 && usual.abs() >= MOVE && sign(v) != sign(usual) {
         let moving: f64 = 0.0
         let along: f64 = 0.0
@@ -194,7 +224,10 @@ priv fn Judge.lurch(mut j: Judge, t: u64, i: u64) {
                 if sign(x) == sign(usual) { along += 1.0 }
             }
         }
-        if moving > 0.0 && along / moving > 0.8 { j.found(t, "backtrack", v.abs(), j.ys[i], "${signed(v)} pt against ${signed(usual)}") }
+        if moving > 0.0 && along / moving > 0.8 {
+            j.found(t, "backtrack", v.abs(), j.ys[i], "${signed(v)} pt against ${signed(usual)}")
+            j.tell_others(t)
+        }
     }
 }
 
@@ -264,7 +297,10 @@ pub fn Judge.take(mut j: Judge) -> Vec<Event> {
     j.open = move left
     let out: Vec<Event> = []
     for e in all {
-        if e.bands >= needed(e.kind) { out.push(e.clone()) }
+        if e.bands < needed(e.kind) { continue }
+        let whole_event = e.clone()
+        if e.rest >= needed(e.kind) { whole_event.text.push("; ${e.rest} other bands moved on normally (${signed(e.rest_speed)} pt)") }
+        out.push(move whole_event)
     }
     out
 }

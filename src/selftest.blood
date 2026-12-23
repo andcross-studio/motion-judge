@@ -60,7 +60,11 @@ pub fn selftest(expected: Option<str>, mut out: str) -> u8 needs { std.sys.Env, 
     for c in all {
         let film = c.film()
         let (v, finger, notes, _) = weigh(film, c.touch())
-        let ok = c.right(v, finger) && (notes.len() > 0) == c.note && same_live(film, v)
+        let told = true
+        for e in v.events {
+            if (e.kind == "jump" || e.kind == "backtrack") && e.text.contains("other bands moved on normally") != c.name.ends_with("-part") { told = false }
+        }
+        let ok = told && c.right(v, finger) && (notes.len() > 0) == c.note && same_live(film, v)
         if !ok { bad += 1 }
         out.push("${if ok { "ok  " } else { "BAD " }} ${c.name} ->")
         for e in v.events { out.push(" ${e.kind} ${e.ms} ms (${e.text});") }

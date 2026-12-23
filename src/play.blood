@@ -1,7 +1,8 @@
 /// For the tests: publishes a recording into a ring file at the pace it was recorded, as a simulator would.
 /// `motion-judge --play VIDEO RING` writes picture k as number k, from 1, each with its own time. With a number N after that, pictures
 /// N to N + 5 are counted but never shown. Like the simulator (its simfb.c), it publishes every picture only for 3 s after a wake-up that
-/// reached a sleeper; otherwise one a second, and drops the others. macOS has no such wake-up, so there it publishes them all.
+/// reached a sleeper; otherwise one a second, and drops the others; and never one that is
+/// the same as the one before. macOS has no such wake-up, so there it publishes them all.
 namespace motion_judge.play
 
 priv fn put(mut b: std.bytes.Bytes, at: u64, v: u64, bytes: u64) {
@@ -54,6 +55,8 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
         let wanted: u64 = 0                     // until when somebody wants pictures
         let copied: u64 = 0
         let numbers_used: u64 = 0
+        let repeats: u64 = 0                    // the same as the one before: not published either
+        let shown_last: Vec<u8> = []
         loop {
             while data.len() < w * h * 4 {
                 if (std.sys.IoChild.read_stdout_some(mut child, mut data) ?? 0) == 0 { break }
@@ -69,9 +72,14 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
             if std.sys.Clock.now() > begun + times[k] - times[0] + 8_000_000 { late += 1 }
             k += 1
             if std.sys.Clock.now() >= wanted && copied > 0 && std.sys.Clock.now() - shown < 1_000_000_000 { continue }      // held back
+            if copied > 0 && wide.view_of() == shown_last.view_of() {
+                repeats += 1
+                continue
+            }
             numbers_used += 1
             if lose > 0 && k > lose && k <= lose + 6 { continue }                      // six pictures nobody gets to see
             shown = std.sys.Clock.now()
+            shown_last = wide.clone()
             let slot = copied % 3
             copied += 1
             let none = std.bytes.Bytes.zeroed(8)                  // as the simulator does it: no number while it is written
@@ -92,7 +100,7 @@ pub fn play(video: str, ring: str, lose: u64) needs { motion_judge.live.WaitSys,
             if page.wake() > 0 { wanted = std.sys.Clock.now() + 3_000_000_000 }
         }
         std.sys.IoChild.abort(move child)
-        std.sys.Stdio.eprintln("drew $k pictures, published $copied, $late of them more than 8 ms late")
+        std.sys.Stdio.eprintln("drew $k pictures, published $copied, $repeats repeated, $late of them more than 8 ms late")
     }
     std.sys.Fs.close(move fd)?
     done?
