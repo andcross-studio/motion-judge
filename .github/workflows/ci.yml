@@ -31,6 +31,7 @@ jobs:
           curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
           grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
           tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check
       - run: ./build.sh
       - name: Pack
