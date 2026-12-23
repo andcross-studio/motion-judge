@@ -1,0 +1,64 @@
+/// For the tests: what the watcher must have found in a recording that was played to it, given what it says it missed.
+namespace motion_judge.live
+
+/// What the watcher wrote: findings.tsv and gaps.tsv.
+pub struct Written { findings: str, gaps: str }
+
+/// Judges `video` as a file, without the pictures that the watcher says it missed of `name`, stretch by stretch, as nothing is judged
+/// across a gap; the first picture was shown at `first` (UTC, ns). Are its findings from that time the same: the same kinds,
+/// in the same bands, within one frame? A picture that was missed and not reported changes the answer too. What was compared goes onto `out`.
+pub fn found_what_it_saw(video: str, written: Written, name: str, first: u64, mut out: str) -> bool needs { std.sys.Process, std.tasks.Tasks } fails { motion_judge.ReadError } {
+    let film = motion_judge.read_with(video, 2, true)?
+    let start = first.to_f64() / 1_000_000.0 - film.at[0]
+    let holes: Vec<(f64, f64)> = []
+    for line in written.gaps.lines() {
+        let f = line.split("\t")
+        if f.len() == 5 && f[2] == name && (f[3] == "missed" || f[3] == "held") { holes.push((millis_of(f[0]), millis_of(f[1]))) }
+    }
+    let want: Vec<motion_judge.golden.Finding> = []
+    let part = motion_judge.Film.new(film.h)
+    let missed: u64 = 0
+    let last: f64 = -1.0
+    for t in 0..film.g.len() {
+        let ms = start + film.at[t]
+        let gone = false
+        let cut = false
+        for h in holes {
+            // (the log's times are cut to whole ms)
+            if ms > h.0 + 2.0 && ms < h.1 - 2.0 { gone = true }
+            if last >= 0.0 && last <= h.0 + 2.0 && ms >= h.1 - 2.0 { cut = true }
+        }
+        if gone {
+            missed += 1
+            continue
+        }
+        if cut {
+            add_findings(part, start, mut want)
+            part = motion_judge.Film.new(film.h)
+        }
+        part.add(film.g[t].view_of(), film.at[t])
+        last = ms
+    }
+    add_findings(part, start, mut want)
+    let got: Vec<motion_judge.golden.Finding> = []
+    for line in written.findings.lines() {
+        let f = line.split("\t")
+        if f.len() < 8 || f[1] != name { continue }
+        let ms = millis_of(f[0])
+        if ms < start + film.at[0] - 20.0 || ms > start + film.end + 20.0 { continue }
+        got.push(motion_judge.golden.Finding { kind: f[2].clone(), ms: ms.to_i64(), y: std.num.parse_i64(f[3]) ?? 0, bottom: std.num.parse_i64(f[4]) ?? 0 })
+    }
+    out.push("$name: $missed picture(s) missed; the file gives ${want.len()} finding(s) without them, the watcher found ${got.len()}")
+    motion_judge.golden.same(want, got)
+}
+
+priv fn millis_of(stamp: str) -> f64 {
+    try { std.time.parse_rfc3339(stamp)?.ns.to_f64() / 1_000_000.0 } catch { std.Malformed { .. } => 0.0 }
+}
+
+priv fn add_findings(part: motion_judge.Film, start: f64, mut want: Vec<motion_judge.golden.Finding>) needs { std.tasks.Tasks } {
+    if part.g.len() == 0 { return }
+    for e in motion_judge.judge(motion_judge.tracks(part), part.at).events {
+        if e.kind != "freeze" { want.push(motion_judge.golden.Finding { kind: e.kind.clone(), ms: (start + e.ms.to_f64()).to_i64(), y: e.y.to_i64(), bottom: e.bottom.to_i64() }) }
+    }
+}

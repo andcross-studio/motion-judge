@@ -1,0 +1,191 @@
+/// Sleeping until a simulator publishes a picture, with Linux's futex. It is also how the simulator learns that somebody is looking: it
+/// publishes every picture for 3 s after a wake-up that reached a sleeper, and otherwise one a second. Waiting writes nothing. Only a
+/// ring's first page, its numbers, is mapped for it, and only for reading.
+namespace motion_judge.live
+
+@target(os: "linux", os: "macos")
+pub shareable extern service WaitSys {
+    fn map_page(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap"
+    fn unmap_page(addr: u64, bytes: u64) -> i32 = "munmap"
+    fn clock_now(clock: i32, mut ts: std.os.Timespec) -> i32 = "clock_gettime"
+    @target(os: "linux") fn wait_any(nr: i64, ...mut waiters: Waiters, count: u32, flags: u32, mut until: std.os.Timespec, clock: i32) -> i64 = "syscall"
+    @target(os: "linux") fn wake(nr: i64, ...addr: u64, op: i32, count: i32) -> i64 = "syscall"
+}
+
+/// The kernel's `struct futex_waitv`, eight times: the value expected, the address, the flags.
+@repr(C)
+priv struct Waiters { w: [u64; 24] }
+
+pub const MOST: u64 = 8                              // rings in one wait
+priv const FUTEX_WAITV: i64 = 449                    // the same on every processor; since Linux 5.16
+priv const SHARED_U32: u64 = 2
+priv const MONOTONIC: i32 = 1
+
+/// The first page of a ring, mapped. `addr` is 0 without one.
+pub linear struct PageMap { priv addr: u64 }
+
+/// Maps the first page of the open file, for reading (`PROT_READ`, `MAP_SHARED`).
+pub fn PageMap.of(fd: std.os.Fd) -> PageMap needs { WaitSys } {
+    if !std.os.linux() { return PageMap { addr: 0 } }
+    let addr = WaitSys.map_page(0, PAGE, 1, 1, fd.borrow().raw_fd(), 0)
+    PageMap { addr: if addr == std.u64.MAX { 0 } else { addr } }
+}
+
+pub fn PageMap.close(move p: PageMap) needs { WaitSys } {
+    let PageMap { addr } = move p
+    if addr != 0 { let _ = WaitSys.unmap_page(addr, PAGE) }
+}
+
+/// How a sleep ended.
+@derive(Copy, Eq)
+pub enum Slept {
+    /// Ring `n` woke us, so its simulator knows for 3 s that somebody is looking.
+    Woken { n: u64 }
+    /// There was a newer picture already, or the time was over.
+    Over
+    /// The system can't wait like this.
+    Cannot
+}
+
+/// Sleeps until one of the rings has a newer picture than was seen in it, or for `ms`. Each of `at` is a page's address and the number
+/// of the newest picture seen there.
+pub fn sleep_until_published(at: Vec<(u64, u64)>, ms: u64) -> Slept needs { WaitSys } {
+    if !std.os.linux() || at.len() == 0 || at.len() > MOST { return .Cannot }
+    let all = Waiters { w: [0u64; 24] }
+    for k in 0..at.len() {
+        if at[k].0 == 0 { return .Cannot }
+        all.w[k * 3] = at[k].1 & 0xffff_ffff
+        all.w[k * 3 + 1] = at[k].0 + AT_NEWEST
+        all.w[k * 3 + 2] = SHARED_U32
+    }
+    let ts = std.os.Timespec { sec: 0, nsec: 0 }
+    let _ = WaitSys.clock_now(MONOTONIC, mut ts)
+    let nsec = ts.nsec + ms.to_i64() * 1_000_000
+    ts = std.os.Timespec { sec: ts.sec + nsec / 1_000_000_000, nsec: nsec % 1_000_000_000 }
+    let woke = WaitSys.wait_any(FUTEX_WAITV, mut all, at.len().to_u32(), 0, mut ts, MONOTONIC)
+    if woke >= 0 { .Woken { n: woke.to_u64() } } else { .Over }
+}
+
+/// How long a simulator publishes everything after a picture has woken somebody: 3 s, less a little for doubt.
+pub const KNOWS: u64 = 2_900_000_000
+
+/// A time in which a simulator held nothing back from us: from the picture numbered `from`, which woke us, until `KNOWS` after `asked`, when
+/// the last one did. The clock is the machine's, the same in every process. `file` is the ring's number, because each has its own pictures.
+@derive(Copy, Eq)
+pub struct Stretch { file: u64, from: u64, asked: u64 }
+
+/// This machine's clock, ns.
+pub fn clock() -> u64 needs { WaitSys } {
+    let ts = std.os.Timespec { sec: 0, nsec: 0 }
+    let _ = WaitSys.clock_now(MONOTONIC, mut ts)
+    ts.sec.to_u64() * 1_000_000_000 + ts.nsec.to_u64()
+}
+
+/// Did the simulator know of us all the while from picture `seq` until `at`? In doubt, no.
+pub fn known(all: Vec<Stretch>, file: u64, seq: u64, at: u64) -> bool {
+    for s in all {
+        if s.file == file && s.from <= (seq & 0xffff_ffff) && (s.asked >= at || at - s.asked < KNOWS) { return true }
+    }
+    false
+}
+
+/// Takes in what a helper has written: a line for a stretch, again when it has grown.
+pub fn learn(mut all: Vec<Stretch>, text: str) {
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f.len() != 3 { continue }
+        let s = Stretch { file: std.num.parse_u64(f[0]) ?? 0, from: std.num.parse_u64(f[1]) ?? 0, asked: std.num.parse_u64(f[2]) ?? 0 }
+        let n = all.len()
+        if n > 0 && all[n - 1].file == s.file && all[n - 1].from == s.from { all[n - 1] = s } else { all.push(s) }
+    }
+    if all.len() > 64 { all.drop_front(32) }
+}
+
+/// The helper: a process of its own for each ring, which does nothing but wait on it. Reading and judging a picture takes a few ms, and one
+/// that is published just then wakes nobody; after a rest the simulator would hold the next second back. One wait on several rings names
+/// only one of those that woke it, and threads are as few as the processor time we are allowed. Writes its stretches to its output, and
+/// ends when nobody reads that any more. While the file `off` exists, or there is no ring, it doesn't wait.
+pub fn stand_by(path: str, off: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, WaitSys } {
+    loop {
+        let file: Option<(u64, u64, u64)> = if off != "" && file_at(off).is_some() { Option.None } else { file_at(path) }
+        if file is .Some(f) {
+            match move (try Ring.open(path)) {
+                .Ok(r) => {
+                    let heard = stand_at(mut r, path, off, f)
+                    Ring.close(move r)
+                    if !heard { return }
+                }
+                .Err(_) => {}
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(200))
+        if !say("\n") { return }
+    }
+}
+
+priv fn say(text: str) -> bool needs { std.sys.Stdio } { (try std.sys.Stdio.write_out(text)).is_ok() }
+
+/// Waits on this ring until it isn't the one to wait on any more. False when nobody listens.
+priv fn stand_at(mut r: Ring, path: str, off: str, file: (u64, u64, u64)) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, WaitSys } {
+    let looked = clock()
+    let s = Stretch { file: file.1, from: 0, asked: 0 }
+    let told = s
+    let lost = false                    // was a picture published while it had forgotten us, and nobody slept?
+    let expected: u64 = 0               // the newest picture's number when we last looked
+    loop {
+        let at = r.peek()
+        if at.1 != expected && expected != 0 && clock() - s.asked >= KNOWS { lost = true }
+        expected = at.1
+        match sleep_until_published([at], 200) {
+            .Woken { .. } => {
+                let now = clock()
+                // After 3 s it has forgotten us, but that is harmless while the page rests: the first picture after a rest is always
+                // published, and wakes us. It holds pictures back only when one was published and nobody slept. (When we were woken but
+                // stood still ourselves, more than that one picture has come since.)
+                let newest = r.peek().1
+                expected = newest
+                if s.from == 0 || lost || now - s.asked >= KNOWS && newest != at.1 + 1 {
+                    lost = false
+                    if told != s && !say("${s.file} ${s.from} ${s.asked}\n") { return false }
+                    s.from = at.1 + 1
+                }
+                s.asked = now
+            }
+            .Over => {}
+            .Cannot => std.sys.Clock.sleep(std.time.millis(200)),
+        }
+        if clock() - looked >= 200_000_000 {
+            looked = clock()
+            if !say(if told != s { "${s.file} ${s.from} ${s.asked}\n" } else { "\n" }) { return false }
+            told = s
+            if (off != "" && file_at(off).is_some()) || file_at(path) != .Some(file) { return true }
+        }
+    }
+}
+
+/// For the tests: wakes whoever waits for the ring, as the simulator does. How many there were; one where the system can't tell.
+pub fn PageMap.wake(p: PageMap) -> i64 needs { WaitSys } {
+    if !std.os.linux() || p.addr == 0 { return 1 }
+    let nr: i64 = match std.os.host_cpu() {
+        .Aarch64 => 98,
+        .X86_64 => 202,
+    }
+    WaitSys.wake(nr, p.addr + AT_NEWEST, 1, 0x7fff_ffff)
+}
+pub fn PageMap.address(p: PageMap) -> u64 { p.addr }
+
+test "what the simulator left out is only harmless while it knew of us all the time" {
+    let s: u64 = 1_000_000_000
+    let all: Vec<Stretch> = []
+    assert !known(all, 5, 1, 10 * s)                       // nobody has been woken yet
+    learn(mut all, "5 7 10000000000\n")
+    assert known(all, 5, 7, 11 * s)                        // from the picture that woke us on
+    assert !known(all, 5, 6, 11 * s)                       // before it: held back, perhaps
+    assert !known(all, 4, 7, 11 * s)                       // another ring has its own numbers
+    learn(mut all, "\n5 7 12000000000\n")
+    assert all.len() == 1 && known(all, 5, 7, 14 * s)      // each wake-up makes it 3 s longer
+    assert !known(all, 5, 60, 15 * s)                      // but no more than that
+    learn(mut all, "5 63 20000000000\n")
+    assert !known(all, 5, 62, 20 * s) && known(all, 5, 63, 20 * s)       // after a pause it starts again
+    assert known(all, 5, 7, 12 * s)                        // and what was before stays true
+}

@@ -59,6 +59,12 @@ priv fn scroll(p: Canvas, fault: str, uneven: bool) -> Clip {
         c.fill(0, 600, W, 680, Ink.grey(20))
         c.text("Read  Search  Notes", 20, 645, 2.5, Ink.grey(240))
         if fault == "flash" && t >= 45 && t < 48 { c.fill(0, 600, W, 680, Ink.grey(235)) }
+        if (fault == "jump-part" && t >= 45) || (fault == "backtrack-part" && t == 45) {
+            let from = whole(place).to_u64() + 40
+            for y in 140..308u64 {
+                for x in 0..W { c.px[y * W + x] = p.px[(from + y) * W + x] }
+            }
+        }
         if fault == "pop" && t >= 45 {
             c.fill(0, 44, W, 420, Ink.grey(60))
             for line in 0..6u64 { c.text(WORDS[line * 20..line * 20 + 19], 16, 100 + 55 * line, 3.0, Ink.grey(240)) }
@@ -92,6 +98,13 @@ pub fn clips() -> Vec<Clip> {
         out.push(scroll(p, fault, false))
         out.push(scroll(p, fault, true))
     }
+    // only the upper part of the page is 40 pt further, from then on or for one picture; the rest moves on
+    let part = scroll(p, "jump-part", false)
+    part.want = "jump"
+    out.push(move part)
+    let blink = scroll(p, "backtrack-part", false)
+    blink.want = "backtrack"
+    out.push(move blink)
     // the finger goes up 4 pt a picture for 90 pictures from the 12th; near the end the page springs back while it still goes up
     let sprung: Vec<u64> = Vec.filled(12, 1000)
     let follows: Vec<u64> = Vec.filled(12, 1200)

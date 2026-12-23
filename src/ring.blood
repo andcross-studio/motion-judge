@@ -1,0 +1,131 @@
+/// The ring in shared memory in which a simulator publishes its screen: a page of numbers, then three pictures, each on whole pages.
+/// It is opened for reading only and read with `pread` into memory of our own: a file that is shortened or taken away only gives a
+/// short read. Only the page of numbers is mapped too, for reading, to wait on (`wait.blood`).
+namespace motion_judge.live
+
+pub const PAGE: u64 = 4096
+pub const SLOTS: u64 = 3
+
+// The page of numbers, little-endian: "SFBR", its version, how many pictures, the bytes of each; the screen's width, height and bytes a
+// row; the number of the newest picture and the slot it is in. Then for each slot 32 bytes: its picture's number (0 while it is written),
+// when it was shown (UTC, ns), width, height, bytes a row, age. Then what the simulator counted: pictures drawn, and of those replaced
+// before their turn; and copied into the ring.
+pub const MAGIC: u64 = 0x5242_4653
+pub const VERSION: u64 = 3
+pub const AT_SLOTS: u64 = 8
+pub const AT_EACH: u64 = 12
+pub const AT_WIDTH: u64 = 16
+pub const AT_HEIGHT: u64 = 20
+pub const AT_STRIDE: u64 = 24
+pub const AT_NEWEST: u64 = 32
+pub const AT_LATEST: u64 = 40
+pub const AT_SLOT: u64 = 64
+pub const SLOT_SIZE: u64 = 32
+pub const AT_DRAWN: u64 = 192
+pub const AT_REPLACED: u64 = 200
+pub const AT_COPIED: u64 = 216
+priv const HEAD: u64 = 256
+/// How many rows are read at a time: half a megabyte, which stays in the processor's cache.
+priv const ROWS: u64 = 96
+/// After 1.5 s without a new picture the simulator empties all but the newest, and leaves their numbers.
+priv const EMPTIED: u64 = 1_000_000_000
+
+pub linear struct Ring { priv fd: std.os.Fd, priv page: PageMap, w: u64, h: u64, stride: u64, priv each: u64, priv head: std.bytes.Bytes, priv rows: std.bytes.Bytes }
+
+/// What a look at the ring gave.
+@derive(Copy)
+pub enum Look {
+    Nothing
+    /// Picture `seq`, shown at `ns`; `missed` were published since the last one and are gone.
+    Picture { seq: u64, ns: u64, missed: u64 }
+    /// The file is too short: it isn't this ring any more.
+    Gone
+}
+
+/// Fails when there is no file, or it isn't a ring of the known kind (or not one yet).
+pub fn Ring.open(path: str) -> Ring needs { std.sys.Fs, WaitSys } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let page = PageMap.of(fd)
+    let r = Ring { fd: move fd, page: move page, w: 0, h: 0, stride: 0, each: 0, head: std.bytes.Bytes.with_capacity(HEAD), rows: std.bytes.Bytes.new() }
+    let full = r.refresh()
+    let known = full && r.word(0) == MAGIC && r.word(4) == VERSION && r.word(AT_SLOTS) == SLOTS
+    if known {
+        r.w = r.word(AT_WIDTH)
+        r.h = r.word(AT_HEIGHT)
+        r.stride = r.word(AT_STRIDE)
+        r.each = r.word(AT_EACH)
+    }
+    if !known || r.w < motion_judge.W || r.w > 8192 || r.h <= motion_judge.TOP || r.h > 8192 || r.stride < r.w * 4 || r.each < r.stride * r.h {
+        Ring.close(move r)
+        fail std.sys.io(.Invalid, path)
+    }
+    r
+}
+
+/// Nothing was written, so nothing is lost when this fails.
+pub fn Ring.close(move r: Ring) needs { std.sys.Fs, WaitSys } {
+    let Ring { fd, page, .. } = move r
+    PageMap.close(move page)
+    let _ = (try std.sys.Fs.close(move fd)).is_ok()
+}
+
+/// Reads the page of numbers again. Is it all there?
+priv fn Ring.refresh(mut r: Ring) -> bool needs { std.sys.Fs } {
+    r.head.clear()
+    (std.sys.Fs.read_at(r.fd, 0, HEAD, mut r.head) ?? 0) == HEAD
+}
+
+priv fn Ring.word(r: Ring, at: u64) -> u64 { std.bytes.load_u32_le(r.head.view_of(), at).to_u64() }
+priv fn Ring.long(r: Ring, at: u64) -> u64 { r.word(at) | (r.word(at + 4) << 32) }
+priv fn Ring.seq(r: Ring, slot: u64) -> u64 { r.long(AT_SLOT + slot * SLOT_SIZE) }
+
+/// What to wait for: the page's address and the newest picture's number at the last look.
+pub fn Ring.next(r: Ring) -> (u64, u64) { (r.page.address(), r.long(AT_NEWEST)) }
+
+/// The same, read afresh.
+pub fn Ring.peek(mut r: Ring) -> (u64, u64) needs { std.sys.Fs } {
+    let _ = r.refresh()
+    r.next()
+}
+
+/// How many pictures the simulator has drawn and not replaced at once, and how many of those it has copied into the ring, by its own
+/// count at the last look. It holds pictures back while it thinks nobody wants them.
+pub fn Ring.counts(r: Ring) -> (u64, u64) { (r.long(AT_DRAWN) - std.num.min(r.long(AT_DRAWN), r.long(AT_REPLACED)), r.long(AT_COPIED)) }
+
+/// Shrinks the oldest picture after `last` that is still there into `small`; `now` is the time (UTC, ns). A picture that is written over
+/// meanwhile is missed, and the next one is tried.
+pub fn Ring.look(mut r: Ring, last: u64, now: u64, mut s: motion_judge.Shrink, mut small: [u8]) -> Look needs { std.sys.Fs } {
+    let after = last
+    loop {
+        if !r.refresh() { return .Gone }
+        let latest = std.num.min(r.word(AT_LATEST), SLOTS - 1)
+        let shown = r.long(AT_SLOT + latest * SLOT_SIZE + 8)
+        let resting = now > shown + EMPTIED
+        let slot = SLOTS
+        let seq = std.u64.MAX
+        for k in 0..SLOTS {
+            let q = r.seq(k)
+            if q > after && q < seq && (k == latest || !resting) {
+                seq = q
+                slot = k
+            }
+        }
+        if slot == SLOTS { return .Nothing }
+        let ns = r.long(AT_SLOT + slot * SLOT_SIZE + 8)
+        let from = PAGE + slot * r.each
+        s.restart()
+        let y: u64 = 0
+        while y < r.h {
+            let n = std.num.min(ROWS, r.h - y)
+            r.rows.clear()
+            if (std.sys.Fs.read_at(r.fd, from + y * r.stride, n * r.stride, mut r.rows) ?? 0) < n * r.stride { return .Gone }
+            for k in 0..n { s.row(r.rows.view_of()[k * r.stride..(k + 1) * r.stride], y + k, mut small) }
+            y += n
+        }
+        if !r.refresh() { return .Gone }
+        // The simulator writes 0 before it touches a slot. It may also give the newest picture a new number, when the next is the same.
+        let is_now = r.seq(slot)
+        if is_now == seq || is_now == seq + 1 { return .Picture { seq: is_now, ns, missed: if last == 0 { 0 } else { seq - last - 1 } } }
+        after = seq
+    }
+}

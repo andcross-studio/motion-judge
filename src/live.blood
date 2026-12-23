@@ -1,0 +1,58 @@
+/// Judges a screen while it is used. Keeps the last nine small pictures in memory, because a flash is only known when the screen is
+/// back as it was, and nothing on disk but numbers.
+namespace motion_judge.live
+
+pub struct Live {
+    priv h: u64
+    priv ys: Vec<u64>
+    priv pics: Vec<Vec<u8>>        // the newest last
+    priv judge: motion_judge.Judge
+}
+
+/// How many pictures a band may take to come back.
+priv const BACK: u64 = 8
+
+pub fn Live.new(h: u64) -> Live {
+    let ys = motion_judge.bands_of(h)
+    let judge = motion_judge.Judge.new(ys)
+    Live { h, ys, pics: [], judge }
+}
+
+/// Takes the next picture (rows of `STRIDE`), shown at `ms`. One that repeats the last changes nothing, as in a recording.
+pub fn Live.picture(mut v: Live, small: [u8], ms: f64) {
+    let have = v.pics.len()
+    if have == 0 {
+        v.judge.push(motion_judge.Step.none(v.ys.len()), ms)
+    } else {
+        if motion_judge.repeats(v.pics[have - 1].view_of(), small, v.h) { return }
+        let step = motion_judge.step_between(v.pics[have - 1].view_of(), small, v.h, v.ys.view_of())
+        let t = v.judge.count()                       // this picture's number; `pics` holds t - have to t - 1
+        for k in 1..BACK + 1 {
+            if t < k + 1 || have < k + 1 { break }
+            let raw = v.judge.raw(t - k)
+            for i in 0..v.ys.len() {
+                if raw[i] > 0.12 && v.judge.back(t - k, i) == 0 && motion_judge.looks_same(v.pics[have - k - 1].view_of(), small, v.ys[i]) { v.judge.set_back(t - k, i, k) }
+            }
+        }
+        v.judge.push(move step, ms)
+    }
+    // The oldest picture's memory is used again for this one.
+    let own: Vec<u8> = if have > BACK { v.pics.remove(0) ?? [] } else { [] }
+    if own.len() != v.h * motion_judge.STRIDE { own = Vec.filled(v.h * motion_judge.STRIDE, 0) }
+    let _ = std.slice.copy_bytes(mut own.view_of_mut(), small[0..v.h * motion_judge.STRIDE])
+    v.pics.push(move own)
+}
+
+/// The findings that are certain by now.
+pub fn Live.take(mut v: Live) -> Vec<motion_judge.Event> { v.judge.take() }
+
+/// Ends this stretch, because pictures were missed or the watching is over, and starts afresh: nothing is judged across a gap.
+pub fn Live.cut(mut v: Live) -> Vec<motion_judge.Event> {
+    v.judge.finish()
+    let last = v.judge.take()
+    v.judge = motion_judge.Judge.new(v.ys)
+    v.pics.clear()
+    last
+}
+
+pub fn Live.moved(v: Live) -> u64 { v.judge.moved() }

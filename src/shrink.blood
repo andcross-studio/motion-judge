@@ -1,0 +1,84 @@
+/// Shrinks a screen's raw picture (BGRA, a row every `stride` bytes) to a grey one 375 wide, averaging areas.
+namespace motion_judge
+
+/// Where a source line falls: the first small line it touches, and its share of that one and of the next. The shares that make up a
+/// small line add up to exactly 256.
+@derive(Copy)
+priv struct Share { line: u64, here: u32, next: u32 }
+
+pub struct Shrink {
+    w: u64
+    h: u64
+    stride: u64
+    /// The height of the small picture.
+    out_h: u64
+    priv cols: Vec<Share>
+    priv rows: Vec<Share>
+    priv sum: Vec<u32>             // the source rows of the small row being made, added up; and of the one after it
+    priv after: Vec<u32>
+    priv line: Vec<u32>
+}
+
+priv fn lay(n: u64, out: u64) -> Vec<Share> {
+    let all: Vec<Share> = []
+    for k in 0..n {
+        let from = (k * out * 256 + n / 2) / n
+        let to = ((k + 1) * out * 256 + n / 2) / n
+        let line = std.num.min(from / 256, out - 1)
+        let cut = std.num.min(to, (line + 1) * 256)
+        all.push(Share { line, here: (cut - from).to_u32(), next: (to - cut).to_u32() })
+    }
+    all
+}
+
+/// For screens at least 375 wide.
+pub fn Shrink.new(w: u64, h: u64, stride: u64) -> Shrink {
+    let out_h = (h * W + w / 2) / w
+    let wide = w / 8 * 8 + 8
+    Shrink { w, h, stride, out_h, cols: lay(w, W), rows: lay(h, out_h), sum: Vec.filled(wide, 0), after: Vec.filled(wide, 0), line: Vec.filled(W + 1, 0) }
+}
+
+/// Starts a new picture, whatever became of the last one.
+pub fn Shrink.restart(mut s: Shrink) {
+    for x in 0..s.sum.len() {
+        s.sum[x] = 0
+        s.after[x] = 0
+    }
+}
+
+/// Adds the source row `y`, whose bytes are `row` (room for `w / 8 * 8 + 8` pixels).
+@overflow(wrap)
+pub fn Shrink.row(mut s: Shrink, row: [u8], y: u64, mut small: [u8]) {
+    // 38 red, 75 green, 15 blue of 128: the grey of a video. A row's sums stay under 2^23, so the last step stays under 2^31.
+    let grey = std.simd.u8x16.from_array([15, 75, 38, 0, 15, 75, 38, 0, 15, 75, 38, 0, 15, 75, 38, 0])
+    let zero = std.simd.u32x4.splat(0)
+    let at = s.rows[y]
+    let here = std.simd.u32x4.splat(at.here)
+    let next = std.simd.u32x4.splat(at.next)
+    let sum = s.sum.view_of_mut()
+    let after = s.after.view_of_mut()
+    let x: u64 = 0
+    while x < s.w {
+        let v = std.simd.u8x16.udot(zero, std.simd.u8x16.load_slice(row, x * 4), grey)
+        (std.simd.u32x4.load_slice(sum, x) + v * here).store_slice(mut sum, x)
+        if at.next != 0 { (std.simd.u32x4.load_slice(after, x) + v * next).store_slice(mut after, x) }
+        x += 4
+    }
+    if y + 1 < s.h && s.rows[y + 1].line == at.line && at.next == 0 { return }
+    s.finish(at.line, mut small)
+}
+
+/// Averages the summed rows across into the small row `line`, and moves on to the next.
+@overflow(wrap)
+priv fn Shrink.finish(mut s: Shrink, line: u64, mut small: [u8]) {
+    for k in 0..W + 1 { s.line[k] = 0 }
+    for x in 0..s.w {
+        let c = s.cols[x]
+        s.line[c.line] += s.sum[x] * c.here
+        if c.next != 0 { s.line[c.line + 1] += s.sum[x] * c.next }
+    }
+    let at = line * STRIDE
+    for k in 0..W { small[at + k] = ((s.line[k] + 4_194_304) >> 23).to_u8() }
+    std.mem.swap(mut s.sum, mut s.after)
+    for v in mut s.after { v = 0 }
+}
