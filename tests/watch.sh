@@ -53,14 +53,16 @@ mkdir -p out6; cp out5/findings.tsv out6/ 2>/dev/null; : > out6/gaps.tsv
 check "without the gap in the log that would be noticed" "! seen blind flash played.blind out6"
 # A page that stands still for a moment and then catches up in one leap is the machine's doing; one that leaps between even pictures isn't.
 ffmpeg -v error -y -i clips/smooth.mp4 -vf "select='not(between(n,42,45))',setpts='if(lte(N,40),N,N+3)/60/TB'" -fps_mode passthrough -c:v ffv1 stall.mkv
-"$J" --watch stalls="$T/c1" leaps="$T/c2" part="$T/c3" rested="$T/c4" --out out7 --seconds 10 --min-free 0 > said7 & watcher=$!
-"$J" --play stall.mkv "$T/c1" 2> played.stalls & one=$!; "$J" --play clips/jump.mp4 "$T/c2" 2> played.leaps & two=$!
-"$J" --play clips/jump-part.mp4 "$T/c3" 2> played.part & three=$!; "$J" --play clips/leap-far.mp4 "$T/c4" 2> played.rested; wait $one $two $three $watcher
+"$J" --watch stalls="$T/c1" leaps="$T/c2" part="$T/c3" rested="$T/c4" --out out7 --seconds 15 --min-free 0 > said7 & watcher=$!
+"$J" --play stall.mkv "$T/c1" 2> played.stalls & one=$!; "$J" --play clips/jump.mp4 "$T/c2" 2> played.leaps; wait $one
+# (two at a time: each needs a decoder of its own, and a small machine then loses pictures)
+"$J" --play clips/jump-part.mp4 "$T/c3" 2> played.part & two=$!; "$J" --play clips/leap-far.mp4 "$T/c4" 2> played.rested; wait $two $watcher
 paced() { awk -F'\t' -v n="$1" -v p="$2" '$2 == n && $3 == "jump" { c++; if ($10 != p) bad = 1 } END { exit bad || (need && !c) }' need="$3" out7/findings.tsv; }
 strict=0; [ "$(uname)" = Linux ] && strict=1      # (a slow Mac may miss the very picture)
 check "a page at rest that leaps is found, however far" "paced rested still $strict && seen rested leap-far played.rested out7"
 check "a page that catches up after a stall is uneven pace" "paced stalls uneven $strict"
 if [ $strict = 1 ]; then
+  check "nothing is missed in it" "! grep -q missed out7/gaps.tsv"
   check "one that leaps between even pictures is a jump" "paced leaps even 1"
   check "the table leads with the page that had rested and the part that jumped, then the page, then uneven pace" "[ \"\$(sed -n '/^times/,\$p' said7 | cut -f4 | tr '\n' '|')\" = 'kind|jump, the page had rested|jump, the rest moved on|jump|uneven pace|' ]"
   check "and it says how often the pace was uneven" "grep -q '^stalls: uneven pace 1 time(s) in [0-9]* moving pictures' said7"
