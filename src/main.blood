@@ -1,7 +1,7 @@
 /// motion-judge: is the motion in this screen recording smooth? And what differs between these two pictures of a page?
 namespace motion_judge
 
-const VERSION: str = "2.1.0"
+const VERSION: str = "2.2.0"
 
 const HELP: str = """
     motion-judge VIDEO… [--touch FILE] [--json]: is this motion smooth? Reads every frame of a screen recording; no AI model.

@@ -47,7 +47,7 @@ cyan, and what agrees is grey (so a changed colour is murky there). On the right
 
 Download `motion-judge` for Linux x86-64 or macOS on Apple silicon from the
 [releases](https://github.com/andcross-studio/motion-judge/releases); `SHA256SUMS.txt` there has the checksums. For recordings
-you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. Then:
+you also need [ffmpeg](https://ffmpeg.org) on the `PATH`; `compare` needs nothing else. `compare` and `record` are new in 2.2.0. Then:
 
 ```sh
 tar xzf motion-judge-*.tar.gz motion-judge              # one file: put it where you like
@@ -265,9 +265,8 @@ package and makes `out/motion-judge`.
   a good drag are not flagged. It repeats the faults with every fifth picture missing, as a busy recorder leaves them.
 - `motion-judge --selftest expected` also judges the clips as video files and compares with [expected/](expected), the findings of the
   Python and OpenCV version this one replaced: the same kind of finding, in the same band, within one frame. CI runs it on Linux
-  for every change, and on macOS only for a release. So a green check on a pull request says nothing about macOS: run it on a Mac before
-  merging what could differ there.
-
+  for every change, and on macOS only for a release or when somebody starts it by hand (Actions, CI, Run workflow). So a green check on a
+  pull request says nothing about macOS: start it there before merging what could differ.
 - `blood test` changes drawn pages by a known amount and checks that `compare` says exactly that, and nothing of a pair that is the same.
 - `tests/compare.sh` runs `compare` on the two example pages, and `record` against a stand-in for agent-device: we have not yet run this
   version of `record` on a simulator.

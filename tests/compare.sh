@@ -27,5 +27,6 @@ chmod +x stand-in
 check "started, moved and stopped, in that order" "[ \"\$(cut -d' ' -f1,2 calls | tr '\n' ' ')\" = 'record start gesture path record stop ' ]"
 check "the gesture lasts as long as asked" "grep -q '^gesture path {\"durationMs\": 1200, \"samples\": \[{\"offsetMs\": 0, \"point\": {\"x\": 200' calls"
 check "the touch file says where the finger was" "grep -q '^{\"width\": 402.*\"ms\": 900, \"x\": 200[.0]*, \"y\": 300[.0]*}, {\"ms\": 1200' drag.touch.json"
+"$J" record --help > said; check "record says how to call it" "[ $? = 0 ] && grep -q 'motion-judge record OUT.mp4' said"
 rm calls; FAIL=path "$J" record drag.mp4 200 600 300 --with ./stand-in 2> /dev/null; check "a gesture that fails still ends the recording" "[ $? = 2 ] && grep -q '^record stop' calls"
 exit $bad
