@@ -5,8 +5,10 @@ namespace motion_judge.compare
 @inline
 priv fn grey(p: u32) -> u8 { ((channel(p, 0) * 77 + channel(p, 1) * 150 + channel(p, 2) * 29) >> 8).to_u8() }
 
+@inline
+priv fn edge(x: f64) -> u64 { x.max(0.0).to_u64() }
+
 priv fn boxed(mut c: motion_judge.Canvas, r: Rect, right: u64, n: u64, ink: motion_judge.Ink) {
-    let edge = |x: f64| std.num.max(x.to_i64(), 0).to_u64()
     let (x0, y0) = (edge(r.x0.floor() - 6.0) + right, edge(r.y0.floor() - 6.0))
     c.frame(x0, y0, edge(r.x1.ceil() + 6.0) + right, edge(r.y1.ceil() + 6.0), 3, ink)
     // its number above the corner, or inside it at the top of the page
